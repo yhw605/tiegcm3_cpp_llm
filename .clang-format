@@ -1,0 +1,9 @@
+---
+Language: Cpp
+BasedOnStyle: Google
+Standard: c++20
+# 本项目的注释是手折行的中文散文。clang-format 重排注释时会把折行处当成词边界
+# 补一个空格，全角标点后就成了「， 连同」这种断句，而且每换一个版本折行点都会
+# 漂移。代码排版照旧，注释不动。
+ReflowComments: false
+...

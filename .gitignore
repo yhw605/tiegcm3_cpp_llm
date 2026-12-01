@@ -1,0 +1,8 @@
+build/
+build-*/
+Testing/
+*.nc
+*.out
+*.log
+gmon.out
+.cache/
