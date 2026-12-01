@@ -14,28 +14,31 @@
 
 namespace tiegcm {
 
-// `iterate` 是动力学侧最大的一格（np1 每步 0.416 秒，含十个子步；np16 每步 ≈0.18）。
-// 不切开就不知道是那几趟数组、四次 bdotdh、两次晕区交换还是三对角解在花钱。
+// `iterate` is the largest block on the dynamics side (0.416 s/step at np1
+// across 10 substeps; ~0.18 s/step at np16). Split it so we can see whether
+// the passes, four bdotdh calls, two halo exchanges, or tridiagonal solves dominate.
 PhaseProbe g_iter_probe("iterate", {"pass1", "bdotdh", "scale", "halo", "diff",
                                     "explicit", "trsolv"});
 
 namespace {
 
-// oplus.F:22 的质子质量（g）。
+// Proton mass from oplus.F:22 (g).
 constexpr double kMp = 1.6726e-24;
 
-// oplus.F:241-242 的 O+ 垂直通量：昼侧 +2e8、夜侧 -2e8 cm^-2 s^-1。源码里还有
-// 一个 ppolar = 0.（oplus.F:243），那句 `opflux = opflux + ppolar` 是恒等运算，
-// 所以这里不写出来；改它的人会先看到这条注释。
+// O+ vertical flux from oplus.F:241-242: +2e8 dayside, -2e8 cm^-2 s^-1
+// nightside. The source also has ppolar = 0. (oplus.F:243), making
+// `opflux = opflux + ppolar` an identity operation, so it is omitted here;
+// anyone changing it will see this comment first.
 constexpr double kPhiDay = 2.0e8;
 constexpr double kPhiNight = -2.0e8;
 
-// oplus.F:287-289 太阳天顶角的昼夜过渡带（度）。
+// Day/night solar zenith angle transition band from oplus.F:287-289 (deg).
 constexpr double kChiNightDeg = 100.0;
 constexpr double kChiDayDeg = 80.0;
 
-// oplus.F:366-371 的 O+–中性碰撞频率系数（vni = 1e-10·Σ 系数×数密度，O 那一项
-// 还带 sqrt(tr)·(1-0.064·log10(tr))² 与 colfac）。
+// O+-neutral collision frequency coefficients from oplus.F:366-371
+// (vni = 1e-10 * sum(coeff * n), with the O term also carrying
+// sqrt(tr) * (1 - 0.064 * log10(tr))^2 and colfac).
 constexpr double kVniScale = 1.0e-10;
 constexpr double kVniO2 = 6.64;
 constexpr double kVniHe = 1.32;
@@ -43,16 +46,17 @@ constexpr double kVniN2 = 6.82;
 constexpr double kVniO1 = 0.367;
 constexpr double kVniO1Log = 0.064;
 
-// oplus.F:1153-1154 的 Fa = 353·k_B·diffj·sin(I)/(367·m_p·xnmbar)。
+// Fa = 353*k_B*diffj*sin(I)/(367*m_p*xnmbar) from oplus.F:1153-1154.
 constexpr double kFaNumerator = 353.0;
 constexpr double kFaDenominator = 367.0;
 
-// Fortran 里 oplus 的 lev0/lev1 恒为 1,nlevp1（dynamics.F:351），六个子程序都按
-// 整个垂直柱走，所以不从参数里传。
+// In Fortran oplus, lev0/lev1 are always 1, nlevp1 (dynamics.F:351), and all six
+// subroutines traverse the entire vertical column, so they are not passed as args.
 int LevLast(const Grid& grid) { return grid.Nlevp1(); }
 
-// 与 oplus.F:413/355-356/528-539/928 那一串 `2·f(lev1-1)-f(lev1-2)` 同形的顶层
-// 线性外推；写成函数是为了让十七处外推读起来是同一件事。
+// Top-level linear extrapolation matching the `2*f(lev1-1)-f(lev1-2)` pattern
+// at oplus.F:413/355-356/528-539/928; factored into a function so all 17
+// extrapolations read as the same operation.
 [[nodiscard]] double Extrapolate(double above, double two_above) {
   return 2.0 * above - two_above;
 }
@@ -181,16 +185,19 @@ void Bdotdh(const OplusEnvironment& env, const OplusMagnetic& magnetic,
   const double dlamda = env.constants.Dlamda();
   const double dphi = env.constants.Dphi();
   const double re = env.constants.Re();
-  // phij 的经度晕区与纬度晕区都要有值（oplus.F:1087-1089 的注释：边界列 i±1 必须
-  // 在调用之前填好）。输出的内部性由 ans 自己的形状保证。
+  // Both longitude and latitude halos of phij must be populated (per comment at
+  // oplus.F:1087-1089: boundary columns i+/-1 must be filled before calling).
+  // Output interior bounds are guaranteed by `ans`'s own shape.
   for (int lat = lat0; lat <= lat1; ++lat) {
     for (int i = lon0; i <= lon1; ++i) {
       const double cs_lat = env.constants.Cs(lat);
       const double bx = magnetic.bx(i, lat);
       const double by = magnetic.by(i, lat);
-      // k 方向连续列：地址算一次，-O3 看到单元步长。公式与逐格写法逐字相同。
-      // 五个列分属两个 Field 的独立存储，__restrict__ 告诉编译器写 out 不会
-      // 改变 phij_* 的读（别名会是 UB，这里按 Field 的独立 storage 保证）。
+      // Contiguous k-columns: address computed once, unit stride visible at -O3.
+      // Formula matches element-wise form verbatim. The five columns belong to
+      // two separate Fields with independent storage, so __restrict__ tells the
+      // compiler that writing `out` cannot alias `phij_*` (guaranteed by
+      // independent Field storage).
       const std::span<const double> phij_p = phij.ColumnK(1, lev1, i + 1, lat);
       const std::span<const double> phij_m = phij.ColumnK(1, lev1, i - 1, lat);
       const std::span<const double> phij_n = phij.ColumnK(1, lev1, i, lat + 1);
@@ -241,9 +248,11 @@ void PrepOplusCore(const OplusEnvironment& env, const OplusMagnetic& magnetic,
   const double dz = c.Dz(), re = c.Re(), dlamda = c.Dlamda(), dphi = c.Dphi();
   const double pi = c.Pi(), dtr = c.Dtr();
 
-  // ---- O+ 的垂直通量（oplus.F:277-301，原 sub opflux）----
-  // 磁纬决定幅度 a（|rlatm|≥pi/4.5 全开、≤pi/18 全关，中间一条余弦过渡），天顶角
-  // 决定符号与大小 phi。chi 是 Chapman 留在工作区里的那个模块量（chapman.F:71）。
+  // ---- O+ vertical flux (oplus.F:277-301, originally sub opflux) ----
+  // Magnetic latitude sets amplitude `a` (1 for |rlatm|>=pi/4.5, 0 for
+  // <=pi/18, cosine ramp in between); solar zenith angle sets sign and
+  // magnitude `phi`. `chi` is the module quantity left in workspace by Chapman
+  // (chapman.F:71).
   for (int lat = lat0; lat <= lat1; ++lat) {
     for (int i = lon0; i <= lon1; ++i) {
       const double abs_rlatm = std::abs(magnetic.rlatm(i, lat));
@@ -267,7 +276,7 @@ void PrepOplusCore(const OplusEnvironment& env, const OplusMagnetic& magnetic,
     }
   }
 
-  // ---- divB（oplus.F:307-329）----
+  // ---- divB (oplus.F:307-329) ----
   int lonbeg = lon0, lonend = lon1;
   if (lon0 == 1) {
     lonbeg = 3;
@@ -289,7 +298,7 @@ void PrepOplusCore(const OplusEnvironment& env, const OplusMagnetic& magnetic,
   }
   PeriodicLons2d(grid, env.domain, env.ntask_lon, lat0, lat1, &s->dvb);
 
-  // ---- 等离子体温度、简约温度、数密度、碰撞频率与双极扩散（oplus.F:336-402）----
+  // ---- Plasma temperature, reduced temperature, number densities, collision frequencies, and ambipolar diffusion (oplus.F:336-402) ----
   const double rmassinv_o2 = c.RmassInvO2();
   const double rmassinv_o1 = c.RmassInvO1();
   const double rmassinv_he = c.RmassInvHe();
@@ -455,7 +464,7 @@ void PrepOplusCore(const OplusEnvironment& env, const OplusMagnetic& magnetic,
     }
   }
 
-  // ---- B·U 与 D·Bz（oplus.F:404-419），再补两列晕区（421-441）----
+  // ---- B.U and D*Bz (oplus.F:404-419), plus two halo columns (421-441) ----
   for (int lat = lat0; lat <= lat1; ++lat) {
     for (int i = lon0; i <= lon1; ++i) {
       const double bx = magnetic.bx(i, lat);
@@ -489,10 +498,12 @@ void PrepOplusCore(const OplusEnvironment& env, const OplusMagnetic& magnetic,
 
   Bdotdh(env, magnetic, s->djbz, &s->bdotdh_djbz, 1.0);
 
-  // ---- 每根柱子：系数、源汇与两个边界条件（oplus.F:445-635）----
-  // keep_diag=false（AdvanceOplus 主路径）时，柱内 15 个过渡列留在 L1 局部缓冲、
-  // diff/drift/wind 直接融进 p_coeff/q_coeff/r_coeff，并在同柱原地完成三对角预分解，
-  // 省掉 25 份 3D 场的主存往返与单独一遍 FactorTridiagonalOplus。
+  // ---- Per-column coefficients, sources/sinks, and boundary conditions (oplus.F:445-635) ----
+  // When keep_diag=false (main AdvanceOplus path), the 15 intermediate columns
+  // stay in L1 local buffers, diff/drift/wind fuse directly into
+  // p_coeff/q_coeff/r_coeff, and tridiagonal factorization runs in-place on the
+  // same column, avoiding 25 3D-field DRAM round-trips and a separate
+  // FactorTridiagonalOplus pass.
   const double gmr = c.Grav() * rmass_op / (2.0 * c.Gask());
   const double dt_coef = c.Dtx2inv() * env.nstep_sub;
   const int k2 = lev1 - 1;
@@ -743,7 +754,8 @@ void PrepOplusCore(const OplusEnvironment& env, const OplusMagnetic& magnetic,
       p_p[0] = 0.0;
 
       if (!keep_diag) {
-        // 预存 10 个子步共享的水平 ExB 系数 u_fac/v_fac（复用未占用的 diffexp/vdotn_h）。
+        // Pre-store horizontal ExB coefficients u_fac/v_fac shared across 10
+        // substeps (reusing unused diffexp/vdotn_h).
         const double bmod2 = magnetic.bmod2(i, lat);
         const double wfac = bmod2 * bmod2 / (2.0 * re);
         const double u_scale = wfac / (c.Cs(lat) * dlamda);
@@ -792,8 +804,10 @@ void SmoothOplus(const OplusEnvironment& env, OplusScratch* s) {
   const int lev1 = LevLast(env.grid);
   const int lon0 = env.domain.Lon0(), lon1 = env.domain.Lon1();
   const int lat0 = env.domain.Lat0(), lat1 = env.domain.Lat1();
-  // 衰减系数是 shapiro/nstep_sub（oplus.F:675/689）；逐纬行把纬度差分放进 L1
-  // 局部行缓冲（~18 KB）后紧接着做经度差分，省掉 3D optm1_smooth1 主存往返。
+  // Damping coefficient is shapiro/nstep_sub (oplus.F:675/689); for each
+  // latitude row, compute latitude differences into an L1 row buffer (~18 KB)
+  // followed immediately by longitude differences, eliminating the 3D
+  // optm1_smooth1 DRAM round-trip.
   const double coef = env.constants.Shapiro() / env.nstep_sub;
   const int i_first = lon0 - 2;
   const int n_cols = (lon1 + 2) - i_first + 1;
@@ -974,8 +988,10 @@ void IterateOplusCore(const OplusEnvironment& env,
   static thread_local std::vector<double> rhs_blk;
   rhs_blk.resize(static_cast<std::size_t>(lev1) * 4);
 
-  // 单行融合：计算本纬行 4 列一组的 explicit rhs 进 L1 栈缓冲并立即做预分解三对角解，
-  // 完全跳过 opb 与 explicit_rhs 两份 3D 场的主存读写（np=1 与 np>1 共用）。
+  // Single-row fusion: compute explicit rhs for 4-column blocks along the
+  // current latitude row into an L1 stack buffer and immediately solve the
+  // pre-factored tridiagonal system, completely skipping DRAM reads/writes for
+  // the 3D fields `opb` and `explicit_rhs` (shared by np=1 and np>1).
   const auto solve_explicit_row_fast = [&](int lat, const double* opj_s_row,
                                            const double* opj_c_row,
                                            const double* opj_n_row,
@@ -1181,9 +1197,10 @@ void IterateOplusCore(const OplusEnvironment& env,
     }
   };
 
-  // ---- np=1 滑窗融合快路径：4 行 L2 常驻环形缓冲（~1.1 MB）一次扫描完成 ----
-  // pass1 + bdotdh + explicit + 4 列三对角 + 周期列拷贝（+ 末子步 CalcTerms），
-  // 彻底免除 tpop/bvel/diffj/bdotdh_opj/opb/explicit_rhs 6 份 3D 场每子步 DRAM 往返。
+  // ---- np=1 sliding-window fused fast path: 4-row L2-resident ring buffer (~1.1 MB) ----
+  // Completes pass1 + bdotdh + explicit + 4-col tridiagonal + periodic column
+  // copy (+ final-substep CalcTerms) in one sweep, eliminating per-substep DRAM
+  // round-trips for 6 3D fields (tpop/bvel/diffj/bdotdh_opj/opb/explicit_rhs).
   const int nlat = grid.Nlat();
   if (local_opb && env.ntask_lon == 1 && env.ntask_lat == 1 && lat0 == 1 &&
       lat1 == nlat && nlat >= 4 && lon0 == 1 && lon1 == nlonp4) {
@@ -1282,7 +1299,7 @@ void IterateOplusCore(const OplusEnvironment& env,
       }
     };
 
-    // 预填北极晕行（j = nlat + 1 <- j = nlat 的对跖点）。
+    // Prefill north-pole halo row (j = nlat + 1 <- antipodal point of j = nlat).
     compute_tpop_only(nlat - 1, tmp_tp0.data());
     compute_tpop_only(nlat, tmp_tp1.data());
     compute_tpop_only(nlat + 1, tmp_tp2.data());
@@ -1290,7 +1307,7 @@ void IterateOplusCore(const OplusEnvironment& env,
                        tmp_opj_n.data());
     fill_pole_row(tmp_opj_n.data(), opj_npole.data());
 
-    // 启动主 4 行环：r = 0, 1, 2 -> bdotdh(1) -> 南极晕行 opj_ring[0]。
+    // Prime main 4-row ring: r = 0, 1, 2 -> bdotdh(1) -> south-pole halo row opj_ring[0].
     auto tp_slot = [&](int r) {
       return tpop_ring.data() + static_cast<std::size_t>(r & 3) * row_sz;
     };
@@ -1378,7 +1395,7 @@ void IterateOplusCore(const OplusEnvironment& env,
                               bv_slot(lat), bv_slot(lat + 1), lev1,
                               dj_slot(lat - 1), dj_slot(lat), dj_slot(lat + 1),
                               lev1, 0, sm_row_ptr);
-      // 周期列拷贝就在刚写完的 L1 行上完成。
+      // Copy periodic columns directly on the just-written L1 row.
       std::memcpy(s->opout_sub.ColumnK(1, lev1, 1, lat).data(),
                   s->opout_sub.ColumnK(1, lev1, nlon + 1, lat).data(),
                   col_bytes);
@@ -1426,7 +1443,7 @@ void IterateOplusCore(const OplusEnvironment& env,
     return;
   }
 
-  // ---- 多 rank（np>1）或诊断路径 ----
+  // ---- Multi-rank (np>1) or diagnostic path ----
   s->EnsureIterFields();
   if (!local_opb) {
     s->EnsureDiag();
@@ -1745,10 +1762,11 @@ void CalcTerms(const OplusEnvironment& env, const OplusMagnetic& magnetic,
   const int lat0 = env.domain.Lat0(), lat1 = env.domain.Lat1();
   const int itp = state->itp;
   const double boltz = env.constants.Boltz();
-  // Fe/Fn = Fa·cos(I)·(sndec|csdec)，Fa 是 O+ 的部分压梯度（oplus.F:1151-1156）。
-  // 同一段里 wd/fa/dopdt/op_loss_out/diffsum/driftsum/windsum 那七个量只喂
-  // addfld 的分解诊断（PARVEL/PARDRAG_U/PARDRAG_V/DOPDT/OP_PROD/OP_LOSS/
-  // OP_DIFF/OP_DRIFT/OP_WIND），次历史机制要到 WP6；先不算它们，接 WP6 时再补。
+  // Fe/Fn = Fa * cos(I) * (sndec|csdec), where Fa is O+ partial pressure
+  // gradient (oplus.F:1151-1156). The seven quantities wd/fa/dopdt/op_loss_out/
+  // diffsum/driftsum/windsum in the same section only feed addfld diagnostic
+  // breakdowns (PARVEL/PARDRAG_U/PARDRAG_V/DOPDT/OP_PROD/OP_LOSS/OP_DIFF/
+  // OP_DRIFT/OP_WIND); secondary-history support comes in WP6, so skip for now.
   for (int lat = lat0; lat <= lat1; ++lat) {
     for (int i = lon0; i <= lon1; ++i) {
       const double sin_dip = std::sin(magnetic.dipmag(i, lat));
@@ -1782,8 +1800,10 @@ void PostOplus(const OplusEnvironment& env, const OplusMagnetic& magnetic,
   const int lon0 = env.domain.Lon0(), lon1 = env.domain.Lon1();
   const int lat0 = env.domain.Lat0(), lat1 = env.domain.Lat1();
   const IonosphereSpec& spec = env.ionosphere;
-  // 「光滑下限」是纬度的高斯 × 高程的 logistic（oplus.F:1012-1037，2024/08 从
-  // 两个高斯改来的）。四个键缺一个就整块跳过——非负钳制与时间平滑照旧。
+  // "Smooth floor" is Gaussian in latitude x logistic in height
+  // (oplus.F:1012-1037, changed from two Gaussians in 2024/08). Skip the whole
+  // block if any of the four keys is missing -- non-negative clamping and time
+  // smoothing still run as usual.
   if (spec.opfloor != 0.0 && spec.oprate != 0.0 && spec.oplev.has_value() &&
       spec.oplatwidth != 0.0) {
     const double rtd = env.constants.Rtd();
@@ -1835,9 +1855,10 @@ void PostOplus(const OplusEnvironment& env, const OplusMagnetic& magnetic,
   }
 }
 
-// AdvanceOplus 的分段计时（TIEGCM_PHASE_TIMING=1）。oplus 在 np16 的 [dyn] 里是
-// 动力学侧最大的一格，而它内部是「一次 prep + 十个子步（平滑、三对角解、环滤波、
-// 后处理、两次晕区交换、一次整块搬回）」——不分段就不知道该动子步里的哪一件。
+// Phase timing for AdvanceOplus (TIEGCM_PHASE_TIMING=1). oplus is the largest
+// dynamics block in [dyn] at np16, consisting internally of "one prep + ten
+// substeps (smooth, tridiagonal solve, ring filter, post, two halo exchanges,
+// one bulk copyback)" -- splitting it reveals which substep step dominates.
 PhaseProbe g_oplus_probe("oplus", {"prep", "entry", "smooth", "iterate",
                                    "filter", "post", "halo", "copyback"});
 
@@ -1854,7 +1875,7 @@ void AdvanceOplus(const OplusEnvironment& env, const OplusMagnetic& magnetic,
   PrepOplusCore(env, magnetic, work, s, state, false);
   g_oplus_probe.Mark(0);
 
-  // 入口拷贝含晕区（oplus.F:90-97）：ColumnK 连续搬运。
+  // Entry copy including halos (oplus.F:90-97): contiguous ColumnK copy.
   const std::size_t col_bytes = static_cast<std::size_t>(lev1) * sizeof(double);
   for (int lat = lat0 - 2; lat <= lat1 + 2; ++lat) {
     for (int i = lon0 - 2; i <= lon1 + 2; ++i) {
@@ -1879,15 +1900,16 @@ void AdvanceOplus(const OplusEnvironment& env, const OplusMagnetic& magnetic,
     g_oplus_probe.Mark(2);
     IterateOplusCore(env, magnetic, *state, s, true,
                      (istep == env.nstep_sub) ? state : nullptr, fused_serial);
-    // filter_op（oplus.F:117-118 与 1207-1292）：order 3、name='OPLUS' 选中的是
-    // ringfilter 的分段二次分支。作用范围只有 lon0:lon1 × lat0:lat1，晕区不动。
+    // filter_op (oplus.F:117-118 and 1207-1292): order 3, name='OPLUS' selects
+    // ringfilter's piecewise-quadratic branch. Operates only on lon0:lon1 x
+    // lat0:lat1, leaving halos untouched.
     g_oplus_probe.Mark(3);
     FilterUpdated(nlonp4, &s->opout_sub, 1, lev1, lon0, lon1, lat0, lat1,
                   op_filter, 3, RingFilterKind::kOplus);
     g_oplus_probe.Mark(4);
     PostOplus(env, magnetic, s);
     g_oplus_probe.Mark(5);
-    // 极行与纬向合并同步 + 经向交换（oplus.F:128-147）。
+    // Polar-row and zonal-merge sync + meridional exchange (oplus.F:128-147).
     ExchangePoleAndHalo3d(grid, env.domain, env.ntask_lon, env.ntask_lat,
                           {&s->opout_sub, &s->optm1out_sub});
     g_oplus_probe.Mark(6);

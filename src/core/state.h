@@ -8,8 +8,9 @@
 
 namespace tiegcm {
 
-// 预报量与 fields.F 里的三维诊断量。短名与 fields.F 实际分配的数组一致。
-// 只给 Grid 时按单进程分配；给出 lon0..lat1 时按该子域再各加 2 个晕区。
+// Prognostic fields and 3D diagnostics from fields.F. Short names match the
+// arrays allocated in fields.F. When constructed with only Grid, allocates
+// for a single rank; when lon0..lat1 are given, adds a 2-cell halo on each side.
 struct State {
   explicit State(const Grid& grid);
   State(const Grid& grid, int lon0, int lon1, int lat0, int lat1);
@@ -56,68 +57,73 @@ struct State {
   Field<4> schti;
   Field<4> vc;
 
-  // 三维量，对应 fields.F:108-117 那批
-  // (levd0:levd1, lond0:lond1, latd0:latd1) 数组，即
-  // (1:nlev, lon0-2:lon1+2, lat0-2:lat1+2)，没有时间维。域和晕区与上面的 4 维
-  // 场完全一致，所以 ExchangeHalo3d 可以直接作用在它们身上。
-  // Field 的构造函数清零，这正好是 E=0 降级配置需要的初值。
+  // 3D quantities corresponding to the (levd0:levd1, lond0:lond1, latd0:latd1)
+  // arrays at fields.F:108-117, i.e. (1:nlev, lon0-2:lon1+2, lat0-2:lat1+2)
+  // with no time dimension. Their domain and halos match the 4D fields above
+  // exactly, so ExchangeHalo3d operates on them directly.
+  // Field's constructor zero-initializes them, which is also the initial value
+  // needed for the E=0 fallback configuration.
   //
-  // wn 是 advance.F:969 calc_wn 的产物，只在 idynamo>0 时算、只喂
-  // dynamo_inputs（advance.F:637-647）。它**不是**历史里的 WN：那个由
-  // swdot.F:57-64 的 filter_w + mkdiag_WN 从 OMEGA 与 Z 现算（diags.F:1170）。
-  // 所以 E=0 配置（dynamo=0）下 wn 恒为 0，而输出的 WN 非零。
+  // wn is produced by calc_wn (advance.F:969), computed only when idynamo>0 and
+  // fed only to dynamo_inputs (advance.F:637-647). It is NOT the history
+  // variable WN: that is computed on the fly by filter_w (swdot.F:57-64) +
+  // mkdiag_WN from OMEGA and Z (diags.F:1170). Thus under E=0 (dynamo=0), wn
+  // stays 0 while output WN is non-zero.
   Field<3> wn;
-  Field<3> ui;  // 以下三个是 ExB 离子速度，ionvel 的产物（WP3）
+  Field<3> ui;  // Next three: ExB ion drift velocities from ionvel (WP3)
   Field<3> vi;
   Field<3> wi;
-  Field<3> ex;  // 以下四个是地理电场，pefield/pthreed 的产物（WP7）
+  Field<3> ex;  // Next four: geographic electric field from pefield/pthreed (WP7)
   Field<3> ey;
   Field<3> ez;
   Field<3> etot;
-  Field<3> ped;   // 以下六个是 lamdas 的产物（WP3）。fields.F 里的名字是 lam1，
-  Field<3> hall;  // lamdas.F 的形参叫 lamda1；lamda2 只是 lamdas 的局部量，
-  Field<3> lam1;  // 不进历史，所以不在这里。
-  Field<3> lam2;  // Hall 离子拖曳。lamdas 的局部量，次历史 LAMDA_HAL 要它。
+  Field<3> ped;   // Next six: outputs of lamdas (WP3). Named lam1 in fields.F,
+  Field<3> hall;  // and lamda1 as a dummy arg in lamdas.F; lamda2 is local to
+  Field<3> lam1;  // lamdas and not written to history, so it is omitted here.
+  Field<3> lam2;  // Hall ion drag. Local in lamdas; needed by secondary history LAMDA_HAL.
   Field<3>
-      q1;  // 电集流湍流加热。半层有值，顶层保持 0。settei 的 et 分支读它们。
+      q1;  // Electrojet turbulent heating. Defined on half-levels; top level stays 0. Read by settei's et branch.
   Field<3> q2;
   Field<3> lxx;
   Field<3> lyy;
   Field<3> lxy;
   Field<3> lyx;
 
-  // N2 的混合比，addiag.F:78 每步由 1-O2-O1-He 现算，写在内部格点上。它原来在
-  // ThermalWorkspace 里（只给 cpktkm/chapman/qrj/newton 用内部点），提到 State
-  // 是因为 dynamics.F:320-323 那三次晕区交换作用于它。
-  // 更正一处早期记录：elden 的形参虽然声明到 lon0-2:lon1+2，循环却只到
-  // i=lon0:lon1（elden.F:78），所以 elden 不消费经度晕区，需要补好晕区的是
-  // oplus。这里是 addiag 时的原值，comp.F:979 的 small 下限要等 WP5 的 comp。
+  // N2 mixing ratio, recomputed each step at addiag.F:78 as 1-O2-O1-He on
+  // interior points. Originally in ThermalWorkspace (only interior points used
+  // by cpktkm/chapman/qrj/newton), promoted to State because the three halo
+  // exchanges at dynamics.F:320-323 operate on it.
+  // Correction to an earlier note: although elden declares its dummy arg as
+  // lon0-2:lon1+2, its loop only runs i=lon0:lon1 (elden.F:78), so elden does
+  // not consume longitude halos; oplus is what needs populated halos. This holds
+  // the raw addiag value; the comp.F:979 small floor waits for WP5's comp.
   Field<3> n2;
 
-  // 次要离子数密度（cm^-3），没有时间表征（Fortran 的
-  // nplus/n2p/nop(levd0,lond0,lat) 就是这样）。elden（WP3-3）写、lamdas 按
-  // ne=op+o2p+nplus+n2p+nop 读，两者都只循环 lon0:lon1，晕区用不上。顶层
-  // k=nlevp1 Fortran 从不写，我们保持构造时的 0，这与 Fortran 的 field_initval
-  // 初值正好一致。
+  // Minor ion number densities (cm^-3) with no time dimension (matching Fortran's
+  // nplus/n2p/nop(levd0,lond0,lat)). Written by elden (WP3-3) and read by
+  // lamdas as ne=op+o2p+nplus+n2p+nop; both loop only lon0:lon1, so halos are
+  // unused. Fortran never writes top level k=nlevp1; we keep the constructor's 0,
+  // matching Fortran's field_initval.
   Field<3> nplus;
   Field<3> n2p;
   Field<3> nop;
 
-  // oplus 的稳态 O+(2P) / O+(2D) 数密度（dynamics.F:347-348 的三维输出），elden
-  // 用它们当 N2+/O2+ 的源（elden.F:107/117-118）。同样无时间层、只内部格点；
-  // oplus 在 WP3-4，接上之前保持 0。
+  // Steady-state O+(2P) / O+(2D) number densities from oplus (3D outputs at
+  // dynamics.F:347-348), used by elden as N2+/O2+ sources (elden.F:107/117-118).
+  // Also no time level, interior points only; stays 0 until oplus (WP3-4) is wired.
   Field<3> xiop2p;
   Field<3> xiop2d;
 
-  // oplus 的场向离子拖曳（oplus.F:1153-1156 的 Fe/Fn，dynamics.F:349-350 的三维
-  // 输出）：Fa = 353*k_B*D*sin(I)/(367*m_p*xnmbar) 是 O+ 的部分压梯度，
-  // Fe/Fn 是它在地磁 north/east 方向上的投影。消费者是 duv 的 un/vn 拖曳
-  // （duv.F:169/172），所以 E=0 时它们并不为 0，UN/VN 要等这两个量接上才判得。
-  // 只在最后一个子步写（oplus.F:108-114），无时间层、只内部格点。
+  // Field-aligned ion drag from oplus (Fe/Fn at oplus.F:1153-1156; 3D outputs
+  // at dynamics.F:349-350): Fa = 353*k_B*D*sin(I)/(367*m_p*xnmbar) is the O+
+  // partial pressure gradient, and Fe/Fn are its geomagnetic north/east
+  // projections. Consumed by duv's un/vn drag (duv.F:169/172), so they are
+  // non-zero even when E=0; UN/VN cannot be validated until these are wired.
+  // Written only on the final substep (oplus.F:108-114), no time level, interior only.
   Field<3> fe;
   Field<3> fn;
 
-  // 0 为上一时刻，1 为当前时刻。
+  // 0 is the previous time level, 1 is the current time level.
   int itp = 0;
   int itc = 1;
   bool itp_halos_valid = false;

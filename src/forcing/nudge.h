@@ -11,8 +11,9 @@
 
 namespace tiegcm {
 
-// 本进程子域上的模式坐标。glon0/glat/zpmid/zpint 按下标 1 起，0 号不用。
-// glon0 是 advance.F 里带两个晕点的全球经度，不只是本进程那一段。
+// Model coordinates on this process's subdomain. glon0/glat/zpmid/zpint are
+// 1-indexed (index 0 unused). glon0 is the full global longitude array with 2
+// halo points per side from advance.F, not just this task's slice.
 struct NudgeAxes {
   int lon0 = 1;
   int lon1 = 1;
@@ -25,15 +26,17 @@ struct NudgeAxes {
   std::vector<double> zpint;
 };
 
-// Prepare 之后，落在时间窗和水平重叠区里的点 applied 为真，value 是
-// wt*外部 + (1-wt)*mode。窗外出了 model 原值，applied 为假。
+// After Prepare, points inside the time window and horizontal overlap have
+// applied=true and value = wt*external + (1-wt)*model. Outside the window,
+// value returns the original model value with applied=false.
 struct NudgeSample {
   bool applied = false;
   double value = 0;
 };
 
-// 读 nudge_ncfile，把外部场插到模式网格，再按 advance.F 的权重写回。
-// 每个进程各自读文件；默认不构造这个对象，一步路径不进这里。
+// Reads nudge_ncfile, interpolates external fields onto the model grid, and
+// blends them back with advance.F weights. Each process reads its own files;
+// not constructed by default, so single-step paths never enter here.
 class NudgeSession {
  public:
   NudgeSession(const NudgeSession&) = delete;
@@ -45,7 +48,7 @@ class NudgeSession {
   [[nodiscard]] static std::expected<NudgeSession, std::string> Open(
       const NudgeSpec& spec, const NudgeAxes& axes);
 
-  // 同一 modelsec 再进来不会把时间游标往前推第二次。
+  // Re-entering with the same modelsec does not advance the time cursor twice.
   [[nodiscard]] std::expected<void, std::string> Prepare(std::int64_t modelsec);
 
   [[nodiscard]] NudgeSample Lower(std::string_view name, int i, int j,

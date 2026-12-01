@@ -1,4 +1,4 @@
-// mage_oneway.F 的地理→SM 插值、geo2mag 权重和 MIX 文件读入。
+// Geographic-to-SM interpolation, geo2mag weights, and MIX file loading from mage_oneway.F.
 #include <gtest/gtest.h>
 #include <netcdf.h>
 
@@ -130,11 +130,13 @@ TEST(OneWay, PlacementMatchesFortran) {
     const auto got = std::bit_cast<std::uint64_t>(value);
     const auto want = std::stoull(hex, nullptr, 16);
     const auto gap = got > want ? got - want : want - got;
-    // 逆矩阵逐位相同（SM 坐标在 Fortran bind 下逐位相同）。matmul 的累加次序
-    // 与两边 libm 的 sin/cos 让插值结果差几个 ULP。C++ geopack 与 -O2 构建的
-    // Fortran 差 1–2 ULP（向量化器代码生成，-O0/-Os 与 C++ 逐位相同，见 20 号
-    // §6.148），经 4×4 逆矩阵放大到约 11–12 ULP；界放宽到 16 ULP，公式与下标
-    // 错误仍会差出数量级（变异检验确认过 discriminating power）。
+    // The inverse matrix is bit-identical (SM coordinates are bit-identical under
+    // the Fortran bind). matmul accumulation order and sin/cos differences between
+    // the two libm calls introduce a few ULPs in the interpolated result. C++ geopack
+    // differs from -O2 Fortran by 1-2 ULPs (vectorizer codegen; -O0/-Os are bit-identical
+    // to C++, see doc 20 §6.148), amplified to ~11-12 ULPs through the 4x4 inverse;
+    // the bound is relaxed to 16 ULPs, while formula or indexing bugs still differ by
+    // orders of magnitude (discriminating power verified via mutation testing).
     EXPECT_LE(gap, 16u) << tag << " " << i << " " << j;
     ++compared;
   }
@@ -255,13 +257,16 @@ TEST(OneWay, FileSampleMatchesPlacement) {
   }
 }
 
-// geopack.cc 相对 Fortran bind 的差分对照：历元插值各分支、2020 后外推、
-// 年钳位、闰日与年末时刻。两边同一份 libm、同一套运算次序，目标逐位相同。
+// Differential comparison of geopack.cc against Fortran binds: epoch interpolation
+// branches, post-2020 extrapolation, year clamping, leap days, and year-end times.
+// Both sides use the same libm and operation order, targeting bit-exact agreement.
 TEST(GeopackPort, MatchesFortranBinds) {
-  // C++ 移植与 -O0 gfortran 逐位相同（GeopackState 全 11 个量），与 quad 精度
-  // 真值一致（A11 在正确舍入侧）；本机构建的 -O2 库因向量化器代码生成差 1-2
-  // ULP（关掉 SLP 或循环向量化任一即回逐位一致，见 20 号 §6.148）。这里判
-  // ≤32 ULP：公式/下标/历元分支错位会差出数量级，32 ULP 只覆盖代码生成噪声。
+  // The C++ port is bit-identical to -O0 gfortran (all 11 GeopackState fields)
+  // and matches the quad-precision reference (A11 on the correctly rounded side);
+  // the local -O2 build differs by 1-2 ULPs due to vectorizer codegen (disabling
+  // either SLP or loop vectorization restores bit-exactness, see doc 20 §6.148).
+  // The threshold is <=32 ULPs: misaligned formulas, indices, or epoch branches
+  // differ by orders of magnitude, while 32 ULPs only covers codegen noise.
   const int years[] = {1966, 1990, 2002, 2010, 2016, 2021, 2025, 2026};
   const int days[] = {1, 60, 80, 200, 365};
   const double vecs[][3] = {

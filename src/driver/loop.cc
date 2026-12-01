@@ -24,7 +24,7 @@ std::expected<void, std::string> CheckInterval(ModelTime interval,
   return {};
 }
 
-// 多窗：每组 interval 各自按单窗规则查（0 表示该窗关闭）。
+// Multi-window: check each group's interval using the single-window rule (0 disables that window).
 std::expected<void, std::string> CheckWindowsInterval(
     const std::vector<HistoryWindow>& series, int step_seconds,
     const char* name) {
@@ -73,8 +73,8 @@ std::expected<std::vector<StepRecord>, std::string> RunTimeLoop(
 
   std::vector<StepRecord> written;
   ModelTime time = loop.start;
-  // 年份随行（§7-13）：day 保持 unwrapped，year 按 CalendarOf 现折。
-  // advance==0 时 CalendarOf 原样返回，单日行为不变。
+  // Carry year across steps (§7-13): day stays unwrapped, year is folded via CalendarOf.
+  // When advance==0 CalendarOf returns unchanged, preserving single-day behavior.
   const auto fold_year = [&](ModelTime* t) {
     if (loop.start_year != 0) {
       t->year = CalendarOf(CalendarState{loop.start_year, loop.start_day},

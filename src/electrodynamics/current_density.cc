@@ -27,8 +27,8 @@ double RowSum(const std::vector<double>& field, int nmlonp1, int j, int n) {
   return sum;
 }
 
-// nsstencil + nscnm（current.F90:261-467）。nscoef 在四次调用之间累加，
-// 所以这里不清零。array 的 i 可以是 0 和 nmlonp1+1（晕点）。
+// nsstencil + nscnm (current.F90:261-467). nscoef accumulates across four
+// calls, so it is not zeroed here. array allows i = 0 and nmlonp1+1 (halo cols).
 void AddStencil(const std::vector<double>& zigm, int nmlonp1, int nmlat,
                 int nmlath, int ncoef, std::vector<double>* nscoef) {
   const int width = nmlonp1 + 2;
@@ -497,7 +497,8 @@ std::expected<ShellCurrent, std::string> ShellCurrentDensity(
       }
     }
   }
-  // 只有 je13d 做经度周期（current.F90:747-749）。kqphi 读的是这一列。
+  // Only je13d gets longitude periodicity (current.F90:747-749); kqphi reads
+  // this column.
   for (int k = 1; k <= nmlev; ++k) {
     for (int j = 1; j <= nmlat; ++j) {
       je1[I3(nmlonp1, nmlev, nmlonp1, j, k)] = je1[I3(nmlonp1, nmlev, 1, j, k)];
@@ -640,7 +641,7 @@ std::expected<std::vector<double>, std::string> MageNeutralCurrent(
   const double dlatm = kPiDyn / static_cast<double>(nmlat - 1);
   const double dlonm = 2.0 * kPiDyn / static_cast<double>(nmlon);
   const int nmlath = (nmlat + 1) / 2;
-  // cs(0) 是北极分母。j=1 南极，j=nmlat 北极。
+  // cs(0) is the north-pole denominator. j=1 is south pole, j=nmlat is north pole.
   std::vector<double> cs(static_cast<std::size_t>(nmlat + 2));
   for (int j = 0; j <= nmlat + 1; ++j) {
     cs[static_cast<std::size_t>(j)] = std::cos(-pi / 2.0 + (j - 1) * dlatm);

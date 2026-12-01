@@ -8,21 +8,27 @@
 
 namespace tiegcm {
 
-// dyndiag.F:54-236 的逐纬度核（AMIE 位形的发电机诊断）。只有 amie active 才调
-// （Fortran 的 iamie>0 门，dynamics.F:839-851）。
+// Per-latitude kernel for dyndiag.F:54-236 (dynamo diagnostics under AMIE
+// configuration). Called only when AMIE is active (iamie>0 gate at
+// dynamics.F:839-851).
 //
-// sigma1/sigma2: ped/hall 半层列（lev0..lev1-1 有效）；
-// z: itc 的位势高度；un/vn: itp 的中性风；ui/vi: 无时间维的离子速度；
-// qji_tn: 离子焦耳加热（qjoule_sec 整列拷贝）。
-// mag: 该纬度的 bmod（Gauss 量级）与 dipmag/sndec/csdec/sn2dec 列，模型经度序
-// （调用方按 InteriorLon 映射好，省掉 Fortran 的 bmod_lat 周期拼凑）。
+// sigma1/sigma2: ped/hall half-level columns (valid on lev0..lev1-1);
+// z: geopotential height at itc; un/vn: neutral winds at itp; ui/vi: timeless
+// ion velocities; qji_tn: ion Joule heating (full-column copy for qjoule_sec).
+// mag: bmod (Gauss scale) and dipmag/sndec/csdec/sn2dec columns at this latitude,
+// in model longitude order (mapped by caller via InteriorLon, avoiding Fortran's
+// bmod_lat periodic stitching).
 //
-// 输出 11 张 3D（顶层 nlevp1 是柱积分，中间层是 *1e-9 的量——Fortran 原样混量级；
-// ped/hall 顶层是高度积分的电导，qjoule 顶层 Fortran 未赋值、C++ 侧为 0）。
-// |sndip|<=0.1 的格点（磁赤道）3D 场写 0（Fortran 靠模块数组旧值，首步为 0；
-// 这里每步全列重写，确定性相同），柱积分只累加满足 guard 的层。
+// Outputs 11 3D fields (top level nlevp1 holds column integrals, intermediate
+// levels hold *1e-9 quantities -- mixing magnitudes verbatim as in Fortran;
+// ped/hall top level is height-integrated conductance; qjoule top level is left
+// unassigned in Fortran and 0 on the C++ side).
+// At points with |sndip|<=0.1 (magnetic equator), 3D fields are written as 0
+// (Fortran relies on stale module-array values, 0 on the first step; here the
+// full column is rewritten each step with identical determinism), and column
+// integrals accumulate only over levels passing the guard.
 struct DyndiagMagColumn {
-  std::vector<double> bmod, dipmag, sndec, csdec, sn2dec;  // 长 nlon
+  std::vector<double> bmod, dipmag, sndec, csdec, sn2dec;  // length nlon
 };
 
 struct DyndiagSecOutputs {

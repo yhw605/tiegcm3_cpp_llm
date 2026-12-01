@@ -1,6 +1,6 @@
-! laplacian.F 根任务、分辨率已经对齐时的那一段。没有 MPI，也没有 interp2d。
-! arg/out 经度最快，长度 nlon*nlat，对应模式内部经度 3..nlon+2。
-! pmn/zmn 与 LoadHeliumCoefs 的内存序相同：纬度最快，再 m，再 n。
+! Root-task branch of laplacian.F when resolution already matches (no MPI or interp2d).
+! arg/out are longitude-fastest of length nlon*nlat, matching interior longitudes 3..nlon+2.
+! pmn/zmn use the same memory order as LoadHeliumCoefs: latitude-fastest, then m, then n.
 
 subroutine tiegcm_laplacian_ref(arg, out, nlon, nlat, pmn, zmn) &
      bind(C, name='tiegcm_laplacian_ref')

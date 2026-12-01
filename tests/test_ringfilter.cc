@@ -17,8 +17,7 @@ extern "C" void ringfilter_ref(double* f, const int* nlon, const int* nlat,
 
 namespace {
 
-// 5°×5° → nlat=36、nlon=72，cons.F:331-335 认这一档：nlat_filter=5，
-// chunk_array = (/3,9,18,36,36/)。
+// 5°×5° -> nlat=36, nlon=72, matching cons.F:331-335: nlat_filter=5, chunk_array = (/3,9,18,36,36/).
 tiegcm::Grid CoarseGrid() {
   tiegcm::GridSpec spec;
   spec.dlat_deg = 5;
@@ -38,7 +37,7 @@ constexpr int kLev0 = 1;
 constexpr int kLev1 = 4;
 constexpr int kOrder = 3;
 
-// 一条纬圈的整圈场，经度 1..nlon+4，周期点先留空由 RingFilter 自己写。
+// Full longitude ring for one latitude circle, longitudes 1..nlon+4; periodic points left empty for RingFilter to populate.
 tiegcm::Field<3> MakeRing(const tiegcm::Grid& grid) {
   return tiegcm::Field<3>({kLev0, 1, 1}, {kLev1, grid.Nlonp4(), grid.Nlat()});
 }
@@ -52,7 +51,7 @@ double ZonalSum(const tiegcm::Field<3>& f, const tiegcm::Grid& grid, int lat,
   return sum;
 }
 
-// cons.F:331-335 那张表，含南半球按 nlat-lat+1 折回的那一半。
+// Table from cons.F:331-335, including the Southern Hemisphere half folded as nlat-lat+1.
 TEST(RingFilterChunks, MatchesConsTableForCoarseGrid) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -65,14 +64,14 @@ TEST(RingFilterChunks, MatchesConsTableForCoarseGrid) {
     EXPECT_EQ(constants.FilterChunks(nlat - row + 1), expected[row - 1])
         << "南极 lat=" << nlat - row + 1;
   }
-  // 圈外一律为 0，包括紧贴 nlat_filter 的那两圈之外。
+  // Zero outside the filter bands, including immediately beyond the two nlat_filter rings.
   EXPECT_EQ(constants.FilterChunks(6), 0);
   EXPECT_EQ(constants.FilterChunks(nlat - 5), 0);
   EXPECT_EQ(constants.FilterChunks(nlat / 2), 0);
 }
 
-// fx 重构后每块（线性）或整圈（两种）的和仍为 0，所以纬向平均逐位守恒——这是
-// doc-20 §7 给 WP2 的那条断言。用逐层不同的场，顺带验证层之间不串。
+// After fx reconstruction, the sum per chunk (linear) or full ring (both) remains 0, so the zonal mean is
+// conserved bitwise—this is the assertion from doc-20 §7 for WP2. Distinct per-level fields also verify no cross-level leakage.
 TEST(RingFilter, PreservesZonalMeanPerLevel) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -82,7 +81,7 @@ TEST(RingFilter, PreservesZonalMeanPerLevel) {
     std::vector<double> before;
     for (int k = kLev0; k <= kLev1; ++k) {
       for (int i = 1; i <= nlon; ++i) {
-        // 每层一个不同的常值底 + 一个不同波数的扰动，让各层的和互不相等。
+        // Distinct constant floor per level plus a perturbation of distinct wavenumber so level sums differ.
         const double value =
             100.0 * k + 7.0 * std::sin(3.0 * k * i * constants.Dlamda()) +
             0.5 * std::cos((5 * k) * i * constants.Dlamda());
@@ -101,8 +100,8 @@ TEST(RingFilter, PreservesZonalMeanPerLevel) {
   }
 }
 
-// OPLUS 那一支走分段二次重构，块内均值本身就守恒（ringfilter.F:96-98 的
-// fa/fb 是照着这个条件定的），纬向平均当然也守恒。
+// The OPLUS branch uses piecewise quadratic reconstruction where per-chunk means are inherently conserved
+// (fa/fb in ringfilter.F:96-98 are determined from this condition), so zonal mean is also conserved.
 TEST(RingFilter, OplusKindAlsoPreservesZonalMean) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -126,7 +125,7 @@ TEST(RingFilter, OplusKindAlsoPreservesZonalMean) {
   }
 }
 
-// nchnk=0 时 ringfilter.F:38 直接返回，场必须一个位都不动。
+// When nchnk=0, ringfilter.F:38 returns immediately; the field must remain bit-identical.
 TEST(RingFilter, MidLatitudeIsIdentity) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -150,7 +149,7 @@ TEST(RingFilter, MidLatitudeIsIdentity) {
   }
 }
 
-// 常值场是滤波的不动点：a0 吃掉全部，fx 恒为 0。
+// A constant field is a fixed point of the filter: a0 absorbs everything and fx is identically 0.
 TEST(RingFilter, ConstantFieldIsFixedPoint) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -174,8 +173,8 @@ TEST(RingFilter, ConstantFieldIsFixedPoint) {
   }
 }
 
-// 格点尺度噪声（波数 nlon/4，周期 4）在 order=3 的截断之外，块长又正好是它的
-// 整数倍，所以整条圈被压到零。这正是极区要的效果。
+// Grid-scale noise (wavenumber nlon/4, period 4) is beyond the order=3 cutoff, and the chunk length is an exact
+// multiple of its period, so the entire ring is damped to zero. This is the desired polar behavior.
 TEST(RingFilter, DampsGridScaleNoiseAtPole) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -202,7 +201,7 @@ TEST(RingFilter, DampsGridScaleNoiseAtPole) {
   }
 }
 
-// 结尾那四行（ringfilter.F:154-156）把周期点写成整圈的延续。
+// The trailing four lines (ringfilter.F:154-156) write periodic points as continuations of the full ring.
 TEST(RingFilter, WritesPeriodicPoints) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -224,9 +223,9 @@ TEST(RingFilter, WritesPeriodicPoints) {
   }
 }
 
-// order 这个参数真的在用：波数 3 的波在 order=3 的截断之内，wm 就等于原场、
-// fx 恒为 0，滤波是恒等；换成 order=1 它就落进 fx，而 lat=1 的块长正好是它的
-// 一个整周期，块均值把它抹平。
+// The order parameter is actually used: wavenumber 3 is within the order=3 cutoff, so wm equals the original
+// field, fx is identically 0, and the filter is identity; with order=1 it falls into fx, and the chunk length
+// at lat=1 is an integer period of it, so chunk averaging flattens it.
 TEST(RingFilter, OrderIsHonoured) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -259,10 +258,10 @@ TEST(RingFilter, OrderIsHonoured) {
   }
 }
 
-// 与 tiegcm/src/ringfilter.F 的自足拷贝（cpp/fortran/ringfilter_ref.F90）逐点
-// 对拍。两个分支（分段线性 / OPLUS 的分段二次）、全部极圈、多个 order 都过一遍。
-// 参考实现的 f 布局是 (层, 经度) 层最快，正好是 Field<3> 固定 lat 时的连续切片，
-// 所以直接把 &f(lev0, 1, lat) 传进去。
+// Point-by-point comparison against a self-contained copy of tiegcm/src/ringfilter.F (cpp/fortran/ringfilter_ref.F90).
+// Exercises both branches (piecewise linear / OPLUS piecewise quadratic), all polar rings, and multiple orders.
+// Reference f layout is (level, lon) with level fastest, matching a contiguous fixed-lat slice of Field<3>,
+// so &f(lev0, 1, lat) is passed directly.
 TEST(RingFilter, MatchesFortranReference) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -285,9 +284,9 @@ TEST(RingFilter, MatchesFortranReference) {
       for (int lat = 1; lat <= nlat; ++lat) {
         tiegcm::Field<3> mine = MakeRing(grid);
         tiegcm::Field<3> ref = MakeRing(grid);
-        // 每层一个不同的常值底，加多波数扰动与一个随经度增长的斜坡，让任何下标
-        // 或层间错位都会露出来。周期点先填成毒值：滤波真的跑过时它们会被
-        // ringfilter.F:154-156 覆盖，没跑过（圈外）则两边都保持毒值。
+        // Distinct constant floor per level plus multi-wavenumber perturbations and a longitude-increasing ramp to expose
+        // any index or level mismatch. Pre-fill periodic points with a poison value: when filtering actually runs they are
+        // overwritten by ringfilter.F:154-156; outside the filter bands both sides retain the poison value.
         for (int k = lev0; k <= lev1; ++k) {
           for (int i = 1; i <= nlon + 4; ++i) {
             const bool periodic = i <= 2 || i > nlon + 2;

@@ -10,55 +10,70 @@
 
 namespace tiegcm {
 
-// 三维诊断场的 ±2 晕区交换，对应 mpi.F 里成对出现的
-// mp_bndlats_f3d + mp_bndlons_f3d（hdif.F:101-102、hdif_bndlatlons、
-// dynamics.F:322-323）。场须按 (1:nlev_max, lon0-2:lon1+2, lat0-2:lat1+2)
-// 分配，与 ThermalWorkspace 的体元一致。
+// ±2 halo exchange for 3D diagnostic fields, corresponding to the paired
+// mp_bndlats_f3d + mp_bndlons_f3d calls in mpi.F (hdif.F:101-102, hdif_bndlatlons,
+// dynamics.F:322-323). Fields must be allocated as
+// (1:nlev_max, lon0-2:lon1+2, lat0-2:lat1+2), matching ThermalWorkspace extents.
 //
-// 次序有意义：纬度交换只在内部经度 lon0:lon1 上收发，经度交换在
-// lat0-2:lat1+2 整段（含刚填好的纬度晕区行）上收发，四个角因此由经度一侧补齐。
-// 这与 Fortran 一致，也和 dynamics.F:317 的注释相呼应——只走 polelats 的路径
-// 不定义「外侧角点」，因为它们不做交叉求导。
+// Ordering matters: latitude exchange sends/receives only over interior longitudes
+// lon0:lon1, while longitude exchange sends/receives over all lat0-2:lat1+2
+// (including the freshly filled latitude halo rows), so the four corners are
+// populated from the longitude pass. This matches Fortran and echoes the comment
+// at dynamics.F:317 -- the polelats-only path does not define "outside corners"
+// because no cross-derivatives are taken on them.
 //
-// 单进程时四个写分支的条件（lat0/=1、lat1/=nlat、lon0/=1、lon1/=nlonp4）
-// 全不成立，整个调用是空操作。
+// In single-process runs, all four write-branch conditions (lat0/=1, lat1/=nlat,
+// lon0/=1, lon1/=nlonp4) are false, making the whole call a no-op.
 void ExchangeHalo3d(const Grid& grid, const Domain& domain, int ntask_lon,
                     int ntask_lat, std::initializer_list<Field<3>*> fields);
 
-// 三维诊断场最外两圈纬度的跨极填充，对应 mpi.F:2278 的 mp_polelats_f3d：
-// j=0,-1 取自同一纬度带对面经度的 j=1,2，j=nlat+1,nlat+2 取自 j=nlat,nlat-1。
-// 交换只发生在经度行内（mpi.F:2369 的 itask_table 循环限定在本纬度带），且只有
-// lat0==1 与 lat1==nlat 两行有活干，其余任务直接返回。
+// Cross-polar filling of the outermost two latitude halo rows for 3D diagnostic
+// fields, corresponding to mp_polelats_f3d at mpi.F:2278: j=0,-1 are taken from
+// j=1,2 at opposite longitudes in the same latitude band, and j=nlat+1,nlat+2 from
+// j=nlat,nlat-1. Exchange occurs only within a latitude row (the itask_table loop
+// at mpi.F:2369 is restricted to the local latitude band), and only tasks with
+// lat0==1 or lat1==nlat do work; remaining tasks return immediately.
 //
-// 写入范围只有内部经度 lon0:lon1，所以角点不在这里定义——dynamics.F:316-318
-// 的说法是 polelats 与 bndlats/bndlons 都不补「outside corner」，因为 n2 不做
-// 交叉求导。次序要紧：Fortran 在 dynamics.F:320-323 先 polelats 再 bndlats 再
-// bndlons，极点行先定下来，角点由后面的经度交换从邻居的极点行搬来。
+// Write range covers only interior longitudes lon0:lon1, so corners are not
+// defined here -- dynamics.F:316-318 notes that neither polelats nor
+// bndlats/bndlons fills "outside corners" because n2 takes no cross-derivatives.
+// Order matters: Fortran at dynamics.F:320-323 runs polelats, then bndlats, then
+// bndlons so polar rows are settled first and corners are then copied from
+// neighbors' polar rows during the longitude exchange.
 //
-// 三维诊断量都用 polesign=+1：n2 是混合比，oplus.F:136/430/838 传的也是
-// (/1.,1./)。需要 -1 的是 4 维风场，那条路径在 halo.cc 的 FillHalos 里。
+// All 3D diagnostic fields use polesign=+1: n2 is a mass mixing ratio, and
+// oplus.F:136/430/838 also passes (/1.,1./). 4D wind fields requiring -1 go
+// through FillHalos in halo.cc.
 //
-// 与 Fortran 的一处有意差别：串行时 Fortran 的两个分支都命中 mytidj==0==
-// ntaskj-1，只有北极那两行被填（mpi.F:2438-2441 与 2500-2503，串行的
-// mk_polelat 分支在 2312-2319 被注释掉了）。这里南北都填，和 FillHalos 对
-// 预报量的做法一致，np=1 与 np=16 才可比。
+// One intentional difference from Fortran: in serial runs both Fortran branches
+// match mytidj==0==ntaskj-1, so only the north-pole two rows are filled
+// (mpi.F:2438-2441 and 2500-2503; the serial mk_polelat branch at 2312-2319 is
+// commented out). Here both poles are filled, consistent with FillHalos for
+// prognostic fields so np=1 and np=16 remain comparable.
 void ExchangePoleHalos3d(const Grid& grid, const Domain& domain, int ntask_lon,
                          int ntask_lat,
                          std::initializer_list<Field<3>*> fields);
 
-// 宽度 1 且无角点需求的 5 点十字模板单场晕区交换（含南北极 1 行、±1 纬行、±1 经列）。
-// 同节点共享内存下把极行、纬向、经向合并进单次 MPI_Waitall，省掉两次串行等待并把搬运量
-// 降到全 ±2 晕区的 1/4；跨节点自动退回 ExchangePoleHalos3d + ExchangeHalo3d。
+// Single-field halo exchange for a width-1, corner-free 5-point cross stencil
+// (including 1 polar row at north/south poles, ±1 lat rows, and ±1 lon columns).
+// Within intra-node shared memory, polar, latitudinal, and longitudinal exchanges
+// are coalesced into a single MPI_Waitall, avoiding two serial waits and cutting
+// transfer volume to 1/4 of the full ±2 halo; across nodes it falls back to
+// ExchangePoleHalos3d + ExchangeHalo3d.
 void ExchangeCrossHaloWidth1_3d(const Grid& grid, const Domain& domain,
                                 int ntask_lon, int ntask_lat, Field<3>* field);
 
-// 合并极行填充与 ±2 纬向交换进单次同步，随后做 ±2 经向交换（含角点）。
-// 数值与连续调用 ExchangePoleHalos3d + ExchangeHalo3d 逐位一致，省掉极行独立 Barrier。
+// Coalesces polar-row fill and ±2 latitude halo exchange into one synchronization,
+// followed by ±2 longitude halo exchange (including corners). Numerically bitwise
+// identical to calling ExchangePoleHalos3d + ExchangeHalo3d back-to-back, while
+// eliminating the separate polar-row barrier.
 void ExchangePoleAndHalo3d(const Grid& grid, const Domain& domain,
                            int ntask_lon, int ntask_lat,
                            std::initializer_list<Field<3>*> fields);
 
-// 仅做 ±2 经向晕区交换（只覆盖内部纬行 lat0..lat1），供不读纬度晕区的经向差分使用。
+// Performs only ±2 longitudinal halo exchange (covering interior latitude rows
+// lat0..lat1 only), for longitudinal finite differences that do not read
+// latitudinal halos.
 void ExchangeLonsOnly3d(const Grid& grid, const Domain& domain, int ntask_lon,
                         int ntask_lat, std::initializer_list<Field<3>*> fields);
 
@@ -66,20 +81,23 @@ void PeriodicLons3dBatch(const Grid& grid, const Domain& domain, int ntask_lon,
                          int lev0, int lev1, int lat0, int lat1,
                          std::initializer_list<Field<3>*> fields);
 
-// mp_periodic_f3d（mpi.F:2918）的三维诊断版：把四个周期列写成内部首末两列的
-// 副本——f(:,1:2,:)<-f(:,nlon+1:nlon+2,:) 与
-// f(:,nlonp4-1:nlonp4,:)<-f(:,3:4,:)。np=1 时 mpi.F:2940-2947 就是这两句就地
-// 抄，np>1 时只有最东与最西两个任务动手（mpi.F:2954）。
+// 3D diagnostic version of mp_periodic_f3d (mpi.F:2918): copies the first/last two
+// interior columns into the four periodic columns --
+// f(:,1:2,:)<-f(:,nlon+1:nlon+2,:) and f(:,nlonp4-1:nlonp4,:)<-f(:,3:4,:).
+// For np=1, mpi.F:2940-2947 is those two in-place copies; for np>1, only the
+// westernmost and easternmost tasks act (mpi.F:2954).
 //
-// 关键的范围约定：Fortran 的实参是**不含纬度晕区**的切片，oplus.F:933 传的
-// 就是 opout(:,lon0:lon1,lat0:lat1)。所以 lat0..lat1 之外的晕区行这一趟不碰，
-// 它们由 ExchangePoleHalos3d/ExchangeHalo3d 负责。lon0..lon1 与 lat0..lat1 因此
-// 由调用方给，不从场的 Origin/Extent 推（那两段是带晕区的）。
+// Key range convention: Fortran passes a slice **without latitude halos** -- e.g.
+// oplus.F:933 passes opout(:,lon0:lon1,lat0:lat1). Thus halo rows outside
+// lat0..lat1 are untouched here and are handled by ExchangePoleHalos3d /
+// ExchangeHalo3d. Callers therefore pass lon0..lon1 and lat0..lat1 explicitly
+// rather than inferring them from the field's Origin/Extent (which include halos).
 void PeriodicLons3d(const Grid& grid, const Domain& domain, int ntask_lon,
                     int lev0, int lev1, int lat0, int lat1, Field<3>* field);
 
-// mp_periodic_f2d（mpi.F:3044）：同一件事的二维版，dvb 用（oplus.F:324-325）。
-// Surface 的形状本来就是 (lon0:lon1, lat0:lat1)，没有晕区。
+// mp_periodic_f2d (mpi.F:3044): 2D version of the same operation, used by dvb
+// (oplus.F:324-325). Surface already has shape (lon0:lon1, lat0:lat1) with no
+// halos.
 void PeriodicLons2d(const Grid& grid, const Domain& domain, int ntask_lon,
                     int lat0, int lat1, Surface* surface);
 

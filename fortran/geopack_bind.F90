@@ -1,5 +1,5 @@
-! oneway 用的两处 Fortran：geopack 的地理→SM，dates 的 MJD→世界时。
-! 原文件在 tiegcm/src，本目录只加 bind(C)。
+! Two Fortran routines used by oneway: geopack GEO->SM and dates MJD->UT.
+! Original files live in tiegcm/src; this file only adds bind(C).
 subroutine tiegcm_geopack_recalc(year, iday, ihour, minute, second) &
     bind(C, name="tiegcm_geopack_recalc")
   use, intrinsic :: iso_c_binding

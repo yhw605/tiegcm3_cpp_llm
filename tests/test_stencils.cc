@@ -1,4 +1,4 @@
-// pdynamo 系数装配（colath + stencils 链）纯 C++ 与 Fortran 参考对拍。
+// Pure C++ vs. Fortran reference comparison for pdynamo coefficient assembly (colath + stencils chain).
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -29,7 +29,7 @@ using tiegcm::testing::kPi;
 
 constexpr double kPiDyn = 3.14159265358979312;
 
-// 一天算例磁网格 + 一组固定的极光椭圆参数 / 太阳经度。
+// One-day case magnetic grid + fixed set of auroral oval parameters / solar longitude.
 class StencilsTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -53,18 +53,18 @@ class StencilsTest : public ::testing::Test {
     sunlon_ = -1.85;  // rad
   }
 
-  // 用光滑函数填满 (nmlonp1 × nmlat) 行主序场，列 nmlonp1 = 列 1（周期）。
+  // Fill row-major (nmlonp1 × nmlat) field with smooth function; column nmlonp1 = column 1 (periodic).
   std::vector<double> MakeField(double base, double a1, int k1, double a2,
                                 int k2) const {
     std::vector<double> v(static_cast<std::size_t>(nmlonp1_) * nmlat_, 0.0);
     for (int jj = 1; jj <= nmlat_; ++jj) {
-      const double lat = kPi * (jj - 1) / (nmlat_ - 1);  // 南极→北极
+      const double lat = kPi * (jj - 1) / (nmlat_ - 1);  // South pole -> north pole
       for (int i = 1; i <= nmlonp1_; ++i) {
         const double lon = 2.0 * kPi * (i - 1) / nmlon_;
         double val = base + a1 * std::sin(k1 * lon) * std::cos(lat) +
                      a2 * std::cos(k2 * lon + lat);
         if (i == nmlonp1_) {
-          val = v[static_cast<std::size_t>(jj - 1) * nmlonp1_];  // 周期列
+          val = v[static_cast<std::size_t>(jj - 1) * nmlonp1_];  // Periodic column
         }
         v[static_cast<std::size_t>(jj - 1) * nmlonp1_ + (i - 1)] = val;
       }
@@ -78,7 +78,7 @@ class StencilsTest : public ::testing::Test {
   double sunlon_ = 0.0;
 };
 
-// 所有元素的最大相对差（带 1.0 绝对底），要求 < 1e-10。
+// Max relative difference across all elements (with 1.0 absolute floor); requires < 1e-10.
 double MaxRelDiff(const std::vector<double>& a, const std::vector<double>& b) {
   double m = 0.0;
   for (std::size_t k = 0; k < a.size(); ++k) {
@@ -103,7 +103,7 @@ TEST_F(StencilsTest, ColathMatchesFortran) {
                          nmlat0_, theta0, offc, dskofc, sunlon_, rtd, dtr,
                          fortran.data());
 
-  // pfrac 应覆盖 [0,1] 全谱（低纬=1、高纬=0、过渡带内部）。
+  // pfrac should span [0, 1] (1 at low latitudes, 0 at high latitudes, interior in transition zone).
   double pmin = 1e9, pmax = -1e9;
   for (const double p : cpp) {
     ASSERT_TRUE(std::isfinite(p));
@@ -140,7 +140,7 @@ TEST_F(StencilsTest, AssembleMatchesFortran) {
   ASSERT_EQ(out.cofum.size(), ncoef);
   ASSERT_EQ(out.c0rhs.size(), nrhs);
 
-  // Fortran 参考：pfrac 用 C++ Colath 的输出（两版已验证一致），保证装配同源。
+  // Fortran reference: use C++ Colath output for pfrac (already verified consistent), ensuring identical assembly inputs.
   const std::vector<double> pfrac = tiegcm::Colath(mag_, sunlon_, oval_);
 
   std::vector<double> z11 = in.zigm11_glb;
@@ -157,7 +157,7 @@ TEST_F(StencilsTest, AssembleMatchesFortran) {
                            nmlonp1_, nmlat_, nmlon0_, nmlat0_, nmlath_, dlatm,
                            dlonm, dtr, kPiDyn, fcofum.data(), fc0rhs.data());
 
-  // 系数不应全为零（否则对拍无意义）。
+  // Coefficients should not be all zero (otherwise the comparison is meaningless).
   double cmax = 0.0;
   for (const double v : out.cofum) cmax = std::max(cmax, std::fabs(v));
   EXPECT_GT(cmax, 0.0);

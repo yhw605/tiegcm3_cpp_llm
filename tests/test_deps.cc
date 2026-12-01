@@ -1,5 +1,6 @@
-// 链接探测测试：Eigen、jsoncpp、NetCDF-C、MPI、MKL 能编译链接。
-// 不包含模式计算，只确认链上的是带 MPI-IO 的 NetCDF 而非串行构建。
+// Link probe tests: verify Eigen, jsoncpp, NetCDF-C, MPI, and MKL compile and
+// link. Runs no model computation; only confirms NetCDF is built with MPI-IO
+// rather than serial.
 #include <gtest/gtest.h>
 
 #include <json/json.h>
@@ -28,14 +29,14 @@ TEST(Dependencies, ParallelNetcdfIsOnTheLink) {
   ASSERT_NE(version, nullptr);
   EXPECT_GT(std::string(version).size(), 0u);
 
-  // 取并行创建函数的地址：串行构建上这一步就链接不过。
+  // Take address of parallel create: fails to link against a serial build.
   const auto create_par = nc_create_par;
   EXPECT_NE(create_par, nullptr);
 }
 
 TEST(Dependencies, MpiIsAvailable) {
-  // MPI 类测试二进制由 tests/mpi_main.cc 统一 MPI_Init；这里用 gtest_main，
-  // MPI 尚未初始化，只能确认链上 MPI 并能完成一次初始化/终结。
+  // MPI test binaries call MPI_Init in tests/mpi_main.cc; this uses gtest_main
+  // so MPI is not yet initialized -- just verify MPI links and can init/finalize.
   int initialized = 0;
   ASSERT_EQ(MPI_Initialized(&initialized), MPI_SUCCESS);
   if (initialized != 0) {

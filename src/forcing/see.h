@@ -10,29 +10,32 @@
 
 namespace tiegcm {
 
-// soldata.F 的 rd_soldata / get_soldata。see_ncfile 非空时，每步的太阳通量
-// 不再走 EUVAC（ssflux），而是对这张表做时间插值（qrj.F init_sflux 的 else
-// 分支）。注意 Fortran 的 SEE 分支**不乘**日地距离因子 sfeps，这一点在装配
-// 光谱时必须原样保留。
+// rd_soldata / get_soldata from soldata.F. When `see_ncfile` is non-empty,
+// solar flux at each step skips EUVAC (ssflux) and time-interpolates this
+// table instead (the `else` branch of `init_sflux` in qrj.F). Note that the
+// Fortran SEE branch does **not** multiply by the Sun-Earth distance factor
+// `sfeps`, which must be preserved verbatim when assembling the spectrum.
 struct SeeTable {
   static constexpr int kBins = 37;
   int ndate = 0;
   int nwave = 0;
-  // DATE（整数，yyyydoy.frac），只用来报错，不参与插值。
+  // DATE (integer yyyydoy.frac), used only for error reporting, not interpolation.
   std::vector<std::int32_t> date;
-  // YFRAC(:,1)（soldata.F 的 istruct=1，即第 0 个结构）。只用第 0 列，
-  // 其余结构读进来但不用——与 Fortran 全量读入、只用 istruct=1 同口径。
+  // YFRAC(:,1) (istruct=1 in soldata.F, i.e., column 0). Only column 0 is used;
+  // other structures are read and ignored — matching Fortran reading all and
+  // using only istruct=1.
   std::vector<double> yfrac;
-  // SP_FLUX(:, :, 1)，按 [d * nwave + w] 存放（Fortran 步幅，见 see.cc）。
+  // SP_FLUX(:, :, 1), stored as [d * nwave + w] (Fortran stride; see see.cc).
   std::vector<double> spflux;
 };
 
 [[nodiscard]] std::expected<SeeTable, std::string> LoadSee(
     const std::filesystem::path& path);
 
-// soldata.F get_soldata：iyfrac 越界、bsearch 落空、两侧全零谱都拒绝
-//（对应 Fortran 的 shutdown）。零谱跳过是精确 ==0.0 比较，不是容差。
-// nwave != 37 时拒绝（qrj.F 的 lmax=37，init_sflux 会 shutdown）。
+// get_soldata from soldata.F: rejects out-of-range iyfrac, failed bsearch,
+// and all-zero spectra on either side (matching Fortran shutdown). Skipping
+// zero spectra uses exact == 0.0 comparison, not a tolerance.
+// Rejects nwave != 37 (lmax=37 in qrj.F; init_sflux calls shutdown).
 [[nodiscard]] std::expected<std::array<double, SeeTable::kBins>, std::string>
 SampleSee(const SeeTable& table, int year, int day, int ut_sec);
 

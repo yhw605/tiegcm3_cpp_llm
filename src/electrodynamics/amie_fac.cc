@@ -8,8 +8,9 @@ void AmieFacLatitude(const AmieFacInputs& in, int lev0, int lev1, int lon0,
                      int lon1, int lat, Field<3>* fwind_sec,
                      Field<3>* famie_sec) {
   constexpr double kRe = 6.481e6;
-  // 极行：amieoutput.F:53-72，南北两端各由相邻两行差分，读的是本趟刚算好的
-  // fwind/famie（不是电流）。lat0==1 / lat1==nlat 只在边带 rank 成立。
+  // Polar rows: amieoutput.F:53-72, differenced from the two adjacent rows at the
+  // south/north ends using the fwind/famie just computed in this pass (not
+  // currents). lat0==1 / lat1==nlat hold only on boundary-band ranks.
   if (lat == 1 && in.lat0 == 1) {
     for (int i = lon0; i <= lon1; ++i) {
       for (int k = 1; k <= lev1; ++k) {
@@ -34,10 +35,10 @@ void AmieFacLatitude(const AmieFacInputs& in, int lev0, int lev1, int lon0,
     }
     return;
   }
-  // 内行：amieoutput.F:29-50。结合顺序是 X/A/B 左结合
-  //（`.../dphi)/(2*re*sn)/(-sin(dip))`），不是 X/(A/B)——差 sin²(dip) 因子。
-  // |dipmag|<=0.55 的格点保持 0（Fortran 的初值，首步为 0；这里调用前清零，
-  // 确定性相同）。
+  // Interior rows: amieoutput.F:29-50. Evaluation order is left-associative X/A/B
+  // (`.../dphi)/(2*re*sn)/(-sin(dip))`), not X/(A/B) which differs by sin^2(dip).
+  // Points with |dipmag|<=0.55 remain 0 (Fortran initial value, 0 on step 1;
+  // zeroed before this call here for the same determinism).
   for (int i = lon0; i <= lon1; ++i) {
     const std::size_t c = static_cast<std::size_t>(i - lon0);
     const double dip = (*in.dipmag_col)[c];
@@ -48,7 +49,7 @@ void AmieFacLatitude(const AmieFacInputs& in, int lev0, int lev1, int lon0,
     const int lonm = i - 1;
     const int lonp = i + 1;
     for (int k = 1; k <= lev1; ++k) {
-      // X/A/B 左结合，与 Fortran 的 `.../dphi)/(2*re*sn)/(-sin)` 同序。
+      // Left-associative X/A/B, matching Fortran `.../dphi)/(2*re*sn)/(-sin)`.
       const double du_dl =
           ((*in.fwindu_sec)(k, lonp, lat) - (*in.fwindu_sec)(k, lonm, lat)) /
           in.dlamda;

@@ -10,17 +10,18 @@
 namespace tiegcm {
 namespace {
 
-// lbc.F:543 的 o2+o 下边界通量参数；氦那一个（lbc.F:36 的 pshelb）住在 qinite.h，
-// 因为 comp 步末的那次钳制读的是同一个数。
+// O2+O lower-boundary flux parameter from lbc.F:543; the He parameter (pshelb
+// in lbc.F:36) lives in qinite.h because the end-of-step clamp in comp reads it.
 constexpr double kAlfa = 0.22 + 0.014;
 
-// qinite.F:53 的谱段权重 al(l)：三个波段，用 timegcm 那一组（原 1.1.1 的
-// 5.E4/5.E3/5.E3 被注释掉，因为它靠 elden 的最小 Ne 兜底，改这组之后那个下限
-// 就不需要了——elden.F:194-196 的注释记的正是这件事）。
+// Spectral band weights al(l) from qinite.F:53 (3 bands, TIMEGCM set; the
+// original 1.1.1 values 5.E4/5.E3/5.E3 were commented out because they relied
+// on a minimum Ne floor in elden, which became unnecessary after switching to
+// this set — see the comment at elden.F:194-196).
 constexpr double kAl[3] = {1.5e7, 1.5e6, 1.5e6};
 
-// qinite.F:60-66。Fortran 按波段写列（sa(:,1) 是第一波段），这里存成
-// [组分][波段]，组分顺序是 o2、o、n2；si 只有第一波段的吸收截面不同。
+// qinite.F:60-66. Fortran stores columns by band (sa(:,1) is band 1); here
+// indexed as [species][band] in order o2, o, n2. Only band 1 differs in si.
 constexpr double kSa[3][3] = {{1.6e-18, 22.0e-18, 16.0e-18},
                               {0.0, 10.24e-18, 8.40e-18},
                               {0.0, 23.11e-18, 11.61e-18}};
@@ -38,8 +39,8 @@ SpeciesBoundary SpeciesBoundaryMatrix(const double dz) {
   Eigen::Vector3d g;
   g << -kAlfa, 0.0, -kPshelb;
 
-  // b = (e/dz - f/2)^-1 (e/dz + f/2)，fb = (e/dz - f/2)^-1 g（lbc.F:571-590）。
-  // 逆矩阵用 numerics 的 Inverse3，它就是 matutil.F90 的 matinv3。
+  // b = (e/dz - f/2)^-1 (e/dz + f/2), fb = (e/dz - f/2)^-1 g (lbc.F:571-590).
+  // Matrix inversion uses Inverse3 from numerics (matinv3 in matutil.F90).
   const Eigen::Matrix3d wm1 = e / dz - 0.5 * f;
   const Eigen::Matrix3d wm2 = e / dz + 0.5 * f;
   const Eigen::Matrix3d wm3 = Inverse3(wm1);
@@ -61,7 +62,7 @@ void Qinite(const DerivedConstants& constants, const State& state,
             const int lon0, const int lon1, const int lat,
             ThermalWorkspace* work) {
   if (work == nullptr || lev1 < lev0 + 1 || lon1 < lon0) {
-    return;  // 界面层至少要有两层，与 Fortran 的 (lev0:lev1) 声明一致
+    return;  // At least two interface levels required, matching Fortran's (lev0:lev1).
   }
   static thread_local double cached_dz = -1.0;
   static thread_local SpeciesBoundary cached_boundary;
@@ -91,7 +92,7 @@ void Qinite(const DerivedConstants& constants, const State& state,
   constexpr double kC_n2[3] = {kAl[0] * kSi[2][0], kAl[1] * kSi[2][1],
                                kAl[2] * kSi[2][2]};
 
-  // 按列融合：每列零分配、ColumnK 步长 1 顺序访存 + 4 路内联 ExpNeg4。
+  // Fused per-column pass: zero allocations per column, unit-stride ColumnK access, and 4-wide inline ExpNeg4.
   for (int i = lon0; i <= lon1; ++i) {
     const double* __restrict__ p_o2 =
         state.o2.ColumnK(lev0, lev1, i, lat, time_level).data();

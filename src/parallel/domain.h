@@ -9,10 +9,11 @@
 
 namespace tiegcm {
 
-// 一个进程拥有的地理网格内部下标，含端点。存储再向左右上下各扩 2。
+// Interior geographic-grid index bounds owned by one process, inclusive.
+// Storage extends by 2 halo cells on every side.
 class Domain {
  public:
-  // rank_lon、rank_lat 从 0 计。经度范围是 1..nlon+4，纬度是 1..nlat。
+  // rank_lon and rank_lat are 0-based. Longitude spans 1..nlon+4; latitude 1..nlat.
   static std::expected<Domain, std::string> Create(const Grid& grid,
                                                    int ntask_lon, int ntask_lat,
                                                    int rank_lon, int rank_lat);
@@ -24,7 +25,8 @@ class Domain {
   [[nodiscard]] int RankLon() const { return rank_lon_; }
   [[nodiscard]] int RankLat() const { return rank_lat_; }
 
-  // 从文件读入的模式经度。西端跳过周期点 1、2，东端停在 nlon+2。
+  // Model longitude range read from files: skips periodic columns 1..2 on the
+  // west and stops at nlon+2 on the east.
   [[nodiscard]] int ReadLon0() const;
   [[nodiscard]] int ReadLon1(int nlonp4) const;
 
@@ -39,21 +41,23 @@ class Domain {
   int rank_lat_ = 0;
 };
 
-// 与 mpi.F 的 distribute_1d 相同。my_rank 从 0 计，返回含端点的下标。
+// Matches mpi.F distribute_1d. my_rank is 0-based; returns inclusive bounds.
 [[nodiscard]] std::pair<int, int> Distribute1d(int first, int last, int nprocs,
                                                int my_rank);
 
-// 跨极点时，模式经度 i 取对面经度的值。nlonp4 为 1..nlon+4 的长度。
+// Across the pole, model longitude i takes the value at the opposite longitude.
+// nlonp4 is the length of 1..nlon+4.
 [[nodiscard]] int OppositeLongitude(int i, int nlonp4);
 
-// 本任务在经度 i 上的极点晕区，要的是同一纬度带里另一个经度任务的数据。
-// mpi.F 的 mp_polelats_f3d 用 needlons/lonswest/lonseast 三张表表达同一件事，
-// 这里合成一次查询：owner 的缓冲区偏移是 lon - origin，共 count 列。
+// The polar halo at longitude i for this task needs data from another longitude
+// task in the same latitude band. mpi.F mp_polelats_f3d uses three tables
+// (needlons/lonswest/lonseast); here they are folded into a single lookup: the
+// owner's buffer offset is lon - origin across count columns.
 struct PolarSource {
-  int rank_lon;  // 拥有该经度的经度任务，全局 rank = rank_lat*ntask_lon + 它
-  int lon;       // 对面经度的全局下标
-  int origin;    // 该任务的 lon0
-  int count;     // 该任务拥有的经度个数
+  int rank_lon;  // Owning longitude task; global rank = rank_lat*ntask_lon + rank_lon
+  int lon;       // Global index of the opposite longitude
+  int origin;    // Owner task's lon0
+  int count;     // Number of longitudes owned by that task
 };
 
 [[nodiscard]] PolarSource PolarSourceOf(int i, int nlonp4, int ntask_lon);

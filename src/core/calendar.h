@@ -3,8 +3,8 @@
 
 namespace tiegcm {
 
-// advance.F 的 advance_day 用的公历年、年积日。和 input.h 里那份只存
-// namelist 的 Calendar 不是同一个东西。
+// Gregorian year and day-of-year used by advance_day in advance.F.
+// Distinct from Calendar in input.h, which only stores namelist fields.
 struct CalendarState {
   int year = 0;
   int day = 1;
@@ -18,27 +18,27 @@ struct CalendarTick {
   double cos_declination = 0;
 };
 
-// 公历闰年：被 4 整除，被 100 整除则否，被 400 整除则是。
+// Gregorian leap year: divisible by 4, except 100, unless also divisible by 400.
 [[nodiscard]] bool IsGregorianLeap(int year);
 
-// 年积日（1 起）→ 公历月/日（都从 1 起）。只给历史文件的 time 单位用。
+// Day-of-year (1-based) -> Gregorian month/day (both 1-based). Used only for history file time units.
 void MonthDay(int year, int day_of_year, int* month, int* day);
 
-// 这一天的太阳赤纬正弦、余弦。公式与 advance_day 和 Chapman 相同。
+// Sine and cosine of solar declination for this day. Formula matches advance_day and Chapman.
 void SolarDeclination(int day, double* sin_declination,
                       double* cos_declination);
 
-// iter 是步首已经加一之后的值（advance.F:219 先 iter=iter+1，再调用这里）。
-// iter*step_seconds 正好是 86400 的整数倍时，年积日加一，过了年末再加年份。
-// 返回的 sfeps 和赤纬总是「加完之后那一天」的值。
+// iter is the post-increment value at step start (advance.F:219 increments iter=iter+1 before calling here).
+// When iter*step_seconds is an exact multiple of 86400, day-of-year increments and wraps year after year-end.
+// Returned sfeps and declination are always for the post-advance day.
 [[nodiscard]] CalendarTick AdvanceCalendar(CalendarState state, int iter,
                                            int step_seconds);
 
-// ModelTime.day 从 start.day 起每个午夜加一，本身不回绕。advance 为真时按公历
-// 把越过年末的天数折成下一年的年积日（advance.F:849-865，且只在
-// calendar_advance>0 时调用）。advance 为假、start.day 非正、或还没越过
-// start.day 时，年不动、日就用 unwrapped_day：day 81→82 的输入与折算前相同，
-// sfeps 与赤纬因此不变。
+// ModelTime.day increments by 1 each midnight starting from start.day without wrapping.
+// When advance is true, days past year-end are folded into next year's day-of-year per the
+// Gregorian calendar (advance.F:849-865, called only when calendar_advance>0). When advance
+// is false, start.day <= 0, or before passing start.day, year stays fixed and day uses
+// unwrapped_day: day 81->82 matches pre-folding inputs, so sfeps and declination are unchanged.
 [[nodiscard]] CalendarState CalendarOf(CalendarState start, int unwrapped_day,
                                        bool advance);
 

@@ -11,14 +11,16 @@
 
 namespace tiegcm {
 
-// 把地理网格上的中性风、电导率和高度收成 RunPdynamo 要的磁网格输入。
-// 对应 dynamo_inputs（pdynamo.F:310-756）加 calc_adotv（758-859）。
-// 重网格走 DynamoRegrid 里的 ESMF 路由。串行整域：磁赤道就是
-// j=(nmlat+1)/2 那一行，不再做 mp_mageq。
+// Gather neutral winds, conductivities, and heights on the geographic grid into
+// the magnetic-grid inputs required by RunPdynamo.
+// Corresponds to dynamo_inputs (pdynamo.F:310-756) plus calc_adotv (758-859).
+// Regridding uses ESMF routes in DynamoRegrid. Serial full-domain: the magnetic
+// equator is simply row j=(nmlat+1)/2, without mp_mageq.
 //
-// 地理场是内点 i=1..nlon、j=1..nlat、k=1..nlevp1，k 最快。高度和风是
-// cm、cm/s。磁网格上的 zpot 改成 km，低于 90 km 的钳到 90；zpot_raw_km
-// 留着未钳的那一份，给 pthreed。
+// Geographic fields are interior points i=1..nlon, j=1..nlat, k=1..nlevp1 with k
+// fastest. Heights and winds are in cm and cm/s. On the magnetic grid, zpot is
+// converted to km and clamped to >= 90 km; zpot_raw_km keeps the unclamped
+// copy for pthreed.
 
 struct DynamoGeoColumns {
   int nlon = 0;
@@ -26,25 +28,30 @@ struct DynamoGeoColumns {
   int nlevp1 = 0;
   int nmlev_diff = 0;
   std::span<const double> un, vn, wn, z, ped, hall, je1, je2;
-  // 地理内点上的 apex 基。dvec 的分量序与 MagneticGeometry::DvecIdx 相同，
-  // 但经度只到 nlon（不含周期列）。be3arr 单位 nT。
+  // Apex basis on geographic interior points. dvec component order matches
+  // MagneticGeometry::DvecIdx, except longitude stops at nlon (excluding periodic
+  // columns). be3arr is in nT.
   std::span<const double> dvec, dddarr, be3arr, alatm, zb, bmod;
   std::span<const double> ylatm, rcos0s, dt1dts;
   bool current_pg = false;
 };
 
-// 七个动态 3D 场按 rank 分工做 geo→mag 重网格（f = 0 ped、1 hall、2 adotv1、
-// 3 adotv2、4 je1、5 je2、6 z，owner = f % size，np=1 时全是 0）。但这些场的**输入**
-// 依赖不止自己：adotv1/adotv2 要 un/vn/wn 与 z，ped/hall 也要 z。所以「谁需要哪个
-// 地理场」是一张固定的表，驱动的收集（决定每个场交给谁）与 PrepareDynamoInputs
-// （决定建哪几份源数组）必须用同一份规则，否则会出现「需要却没收到」。
+// Seven dynamic 3D fields are partitioned across ranks for geo->mag regridding
+// (f = 0 ped, 1 hall, 2 adotv1, 3 adotv2, 4 je1, 5 je2, 6 z; owner = f % size,
+// all 0 when np=1). However, their **inputs** depend on more than just themselves:
+// adotv1/adotv2 need un/vn/wn and z, and ped/hall also need z. Thus "who needs
+// which geographic field" is a fixed table; the driver's gather (which decides who
+// receives each field) and PrepareDynamoInputs (which decides which source arrays
+// to build) must share the exact same rule, or a rank may need a field it never
+// received.
 struct DynamoGeoNeeds {
-  std::vector<int> z_roots;     // 需要标高 z 的 rank
-  std::vector<int> vel_roots;   // 需要 un/vn/wn 的 rank
-  std::vector<int> ped_roots;   // 需要 ped 的 rank
-  std::vector<int> hall_roots;  // 需要 hall 的 rank
-  // 压强梯度电流是驱动里算的（不在那七场里），但它的消费者同样只有它的 owner：
-  // 收口成这张表，`PressureCurrent` 与 `PrepareDynamoInputs` 才不会错位。
+  std::vector<int> z_roots;     // Ranks that need geopotential height z
+  std::vector<int> vel_roots;   // Ranks that need un/vn/wn
+  std::vector<int> ped_roots;   // Ranks that need ped
+  std::vector<int> hall_roots;  // Ranks that need hall
+  // Pressure-gradient current is computed in the driver (not among those seven
+  // fields), yet it still has only its owner as consumer: consolidating it into
+  // this table keeps `PressureCurrent` and `PrepareDynamoInputs` aligned.
   std::vector<int> je1_roots;
   std::vector<int> je2_roots;
   [[nodiscard]] static bool Contains(const std::vector<int>& v, int rank) {
@@ -67,14 +74,18 @@ struct DynamoPrepared {
 [[nodiscard]] std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
     const DynamoGeoColumns& geo, const DynamoRegrid& routes);
 
-// 同一节点的共享窗口，十段连续：ped、hall、z、un、vn、wn、je1、je2、adotv1、
-// adotv2，每段 `n_one = nlat*nlon*nmlev`。不在同一节点（或分配失败）时返回 false，
-// 调用方改走原来的整场收集。窗口在进程里按尺寸复用。
+// Intra-node shared-memory window with ten contiguous segments: ped, hall, z,
+// un, vn, wn, je1, je2, adotv1, adotv2, each of size `n_one = nlat*nlon*nmlev`.
+// Returns false if ranks are not on the same node (or allocation fails), in which
+// case callers fall back to the regular full-field gather. The window is reused
+// across steps by size.
 [[nodiscard]] bool DynamoSharedBase(std::size_t n_one, double** ten);
 
-// 调用前，每个 rank 已把本块的模式层写进前六段（层号 k 落在 extra 之上），电流
-// 打开时两个 root 已把 je1/je2 的模式层写进第六、七段。函数里按纬圈外推和
-// adotv，再只重网格本 rank 的磁纬带。
+// Before calling, each rank has written its subdomain's model levels into the
+// first six segments (level k above extra); when current is enabled, the two
+// roots have written je1/je2 model levels into the 6th and 7th segments.
+// Internally extrapolates along latitude rings, computes adotv, and regrids only
+// this rank's magnetic latitude band.
 [[nodiscard]] std::expected<DynamoPrepared, std::string>
 PrepareDynamoInputsShared(const DynamoGeoColumns& geo,
                           const DynamoRegrid& routes, double* const* fields);

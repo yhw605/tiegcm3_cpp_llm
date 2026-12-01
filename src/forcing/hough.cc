@@ -50,7 +50,7 @@ std::vector<double> HoughAlfk(int n, int m) {
       fden += 2.0;
     }
   }
-  // 2 的整数次幂，精确。
+  // Exact integer power of 2.
   t1 = t1 / std::pow(2.0, n - 1 - nex);
   if ((ma / 2) % 2 != 0) t1 = -t1;
   double t2 = 1.0;
@@ -164,7 +164,7 @@ double HoughLfpt(int n, int m, double theta, const std::vector<double>& cp) {
 
 namespace {
 
-// 3 维 [nlat+1][20][3]，0 下标不用，与 Fortran 的 p/hough 对齐。
+// 3D [nlat+1][20][3], index 0 unused, aligned with Fortran p/hough.
 struct LatTable {
   std::vector<double> v;
   int nlat = 0;
@@ -210,7 +210,7 @@ HoughProfiles BuildSemidiurnalTide(const std::array<double, 10>& tide,
   out.v.assign(static_cast<std::size_t>(grid.nlat + 1), {0.0, 0.0});
   out.z.assign(static_cast<std::size_t>(grid.nlat + 1), {0.0, 0.0});
   out.bnd.assign(static_cast<std::size_t>(grid.nlonp4 + 1), {0.0, 0.0});
-  // 经度波（tide 全零时也照算，零廓线乘上去仍是零，与原文一致）。
+  // Longitude wave (computed even when tide is all zeros; multiplying zero profile still yields zero, matching original).
   const double rlamda = -2.0 * grid.dlamda;
   const std::complex<double> ci(0.0, 1.0);
   out.bnd[1] = std::exp(ci * 2.0 * rlamda);
@@ -261,13 +261,13 @@ HoughProfiles BuildSemidiurnalTide(const std::array<double, 10>& tide,
     }
     const double scl = std::sqrt(static_cast<double>(n * (n + 1) - 6));
     for (int j = 1; j <= grid.nlat; ++j) {
-      // 左结合：sqrt(..)*p - 2*tn*p（tn 即 tan(phi)，cons 值）。
+      // Left-associative: sqrt(..)*p - 2*tn*p (tn is tan(phi), cons value).
       p(j, nm1, 2) =
           scl * p(j, nm1, 2) -
           2.0 * grid.tanphi[static_cast<std::size_t>(j)] * p(j, nm1, 1);
     }
   }
-  // hough(j,l,ld) = sum_k p(j,k,ld) * b(l,k)。
+  // hough(j,l,ld) = sum_k p(j,k,ld) * b(l,k).
   LatTable hough(grid.nlat);
   std::vector<double> xdot(19), ydot(19);
   for (int l = 1; l <= 5; ++l) {
@@ -370,7 +370,7 @@ HoughProfiles BuildDiurnalTide(const std::array<double, 2>& tide2,
         xdot[static_cast<std::size_t>(k - 1)] = p(j, k, ld);
         ydot[static_cast<std::size_t>(k - 1)] = kDiB[k - 1];
       }
-      // 原文 hough(j,1,ld)，第二维只有 l=1。
+      // Original hough(j,1,ld); second dimension only has l=1.
       hough(j, 1, ld) = HoughSddot(xdot, ydot);
     }
   }

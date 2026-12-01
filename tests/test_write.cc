@@ -1,6 +1,9 @@
-// 写主历史：写出后重开，坐标/mtime/字段应与源场逐点一致；两帧与多帧追加、时间层
-// 形参、换卷重建与缺变量的拒绝见后面几条。
-// 依赖 config.json 与源历史；缺数据时跳过。写出落在构建目录的 scratch 下。
+// Primary history writing: after writing and reopening, coordinates/mtime/fields
+// should match the source fields pointwise; two-frame and multi-frame append,
+// time-level parameter, volume rollover rebuild, and missing-variable rejection
+// are covered below.
+// Depends on config.json and source history; skipped if data is missing.
+// Output is written under the build directory's scratch folder.
 #include <gtest/gtest.h>
 #include <mpi.h>
 #include <netcdf.h>
@@ -36,7 +39,7 @@ using tiegcm::testing::ReadDoubleVariable;
 using tiegcm::testing::ReadIntVariable;
 using tiegcm::testing::VariableId;
 
-// 源历史里可作为 4 维场写出的候选短名。
+// Candidate short names in the source history that can be written as 4D fields.
 constexpr const char* kCandidates[] = {
     "TN",      "UN",     "VN",     "O2",    "O1",    "HE",    "OP",    "N2D",
     "N4S",     "NO",     "AR",     "TI",    "TE",    "NE",    "OMEGA", "O2P",
@@ -44,7 +47,7 @@ constexpr const char* kCandidates[] = {
     "OP_NM",   "N2D_NM", "N4S_NM", "NO_NM", "AR_NM", "MBAR",  "BARM",  "XNMBAR",
     "XNMBARI", "SCHT",   "SCHTI",  "VC"};
 
-// 用于逐字段回读比对的短名子集。
+// Subset of short names used for field-by-field readback comparison.
 constexpr const char* kCompared[] = {"TN", "UN", "VN", "O2", "O1", "OP"};
 
 void AllRanksExpect(bool local_ok, const std::string& message, int line) {
@@ -94,7 +97,8 @@ class PrimaryWriteTest : public ::testing::Test {
     state_ = std::make_unique<tiegcm::State>(input_.grid, domain_->Lon0(),
                                              domain_->Lon1(), domain_->Lat0(),
                                              domain_->Lat1());
-    // 写测试不关心下边界，但 ReadSource 现在要求六个面，给六个一次性面。
+    // Write tests do not care about lower boundaries, but ReadSource now
+    // requires six faces; provide six throwaway faces.
     std::array<tiegcm::Surface, 6> faces;
     for (tiegcm::Surface& face : faces) {
       face = tiegcm::Surface(domain_->Lon0(), domain_->Lon1(), domain_->Lat0(),
@@ -114,7 +118,8 @@ class PrimaryWriteTest : public ::testing::Test {
     ASSERT_TRUE(source_->Ok()) << source_->Error();
     names_ = FieldsInSource(*source_);
 
-    // 每个测试写各自的文件名，避免 ctest 并行运行时相互覆盖。
+    // Each test writes to its own filename to avoid overwriting each other when
+    // ctest runs in parallel.
     output_ = tiegcm::testing::ScratchDir() /
               (std::string("cpp_prim_") +
                ::testing::UnitTest::GetInstance()->current_test_info()->name() +
@@ -127,7 +132,8 @@ class PrimaryWriteTest : public ::testing::Test {
     }
   }
 
-  // 回读文件里 name 的整场，与源历史整场逐点比对。
+  // Read back the entire field `name` from the file and compare pointwise with
+  // the source history.
   bool FieldMatchesSource(const NetcdfFile& written, const char* name) {
     if (VariableId(written, name) < 0) return false;
     auto from_written = ReadDoubleVariable(written, name);
@@ -140,9 +146,11 @@ class PrimaryWriteTest : public ::testing::Test {
     return true;
   }
 
-  // 把某个场在给定时间层上铺成「每个点都不一样」的解析值：
-  // v = offset + k + 1e-3·i_model + 1e-6·j。offset 唯一的用途是让两层可区分——
-  // 判「写出读的是哪一层」不能靠源场本身（两层可能逐位相同）。
+  // Fill a field at a given time level with distinct analytic values at every point:
+  // v = offset + k + 1e-3*i_model + 1e-6*j. The sole purpose of `offset` is to
+  // make the two time levels distinguishable — judging which level was read
+  // during write cannot rely on the source field itself (both levels may be
+  // bitwise identical).
   void FillAnalytic(tiegcm::Field<4>& field, int level, double offset) {
     for (int j = domain_->Lat0(); j <= domain_->Lat1(); ++j) {
       for (int i = domain_->Lon0(); i <= domain_->Lon1(); ++i) {
@@ -154,10 +162,12 @@ class PrimaryWriteTest : public ::testing::Test {
     }
   }
 
-  // 读文件里第 record 帧的 TN，与「模型下标 → 解析值」那份独立重述逐点比。
-  // 文件下标与模型下标的对应由写出侧决定：列 i_model 落在文件第 i_model-3 列
-  //（PutSlab 的 start[3]=lon0-3），纬 j_model 落在第 j_model-1 个（start[2]=
-  // Lat0-1）。这里把两套下标各自写清楚，是「测的是映射而不是巧合」的那一半。
+  // Read TN at frame `record` from the file and compare pointwise against the
+  // independent "model index -> analytic value" mapping. The mapping between
+  // file indices and model indices is determined by the writer: column i_model
+  // lands at file column i_model-3 (PutSlab start[3]=lon0-3), and latitude
+  // j_model lands at j_model-1 (start[2]=Lat0-1). Writing out both index sets
+  // explicitly here ensures we test the mapping rather than coincidence.
   bool RecordMatchesAnalytic(const NetcdfFile& file, std::size_t record,
                              double offset, std::string* detail) {
     const int nlev = input_.grid.Nlevp1();
@@ -175,8 +185,9 @@ class PrimaryWriteTest : public ::testing::Test {
     for (int k = 1; k <= nlev; ++k) {
       for (int j = 1; j <= nlat; ++j) {
         for (int i = 1; i <= nlon; ++i) {
-          // 文件第 i 列（1 基）对应模型列 i+2：start[3]=lon0-3 意味着 0 基的文件
-          // 列号 = i_model-3，于是 1 基的 i = i_model-2。
+          // File column i (1-based) corresponds to model column i+2:
+          // start[3]=lon0-3 means 0-based file column = i_model-3, so 1-based
+          // i = i_model-2.
           const double want =
               offset + static_cast<double>(k) + 1.0e-3 * (i + 2) + 1.0e-6 * j;
           const std::size_t index = (static_cast<std::size_t>(k - 1) *
@@ -213,14 +224,15 @@ TEST_F(PrimaryWriteTest, SourceHasWritableFourDimensionalFields) {
   AllRanksExpect(!names_.empty(), "源历史中没有可写的 4 维场", __LINE__);
 }
 
-// 写出后重开：维度、坐标、mtime 应与网格/起始时刻一致。
+// Reopen after writing: dimensions, coordinates, and mtime should match the
+// grid and start time.
 TEST_F(PrimaryWriteTest, WrittenFrameCoordinatesAndMtimeMatchGrid) {
   ASSERT_FALSE(names_.empty());
   auto wrote = tiegcm::WritePrimaryFrame(
       output_, input_.grid, *domain_, ntask_lon_, ntask_lat_,
       input_.source.start, names_, *state_, state_->itp, true);
   ASSERT_TRUE(wrote.has_value()) << wrote.error();
-  MPI_Barrier(MPI_COMM_WORLD);  // 写出与读回之间所有秩同步。
+  MPI_Barrier(MPI_COMM_WORLD);  // Synchronize all ranks between write and readback.
 
   const NetcdfFile written(output_);
   if (!written.Ok()) {
@@ -271,7 +283,7 @@ TEST_F(PrimaryWriteTest, WrittenFrameCoordinatesAndMtimeMatchGrid) {
   AllRanksExpect(mtime_ok, "写出的 mtime 首帧与起始时刻不符", __LINE__);
 }
 
-// 写出的核心场应与源场逐点一致。
+// Core written fields should match the source fields pointwise.
 TEST_F(PrimaryWriteTest, WrittenFieldsMatchSource) {
   ASSERT_FALSE(names_.empty());
   auto wrote = tiegcm::WritePrimaryFrame(
@@ -291,17 +303,21 @@ TEST_F(PrimaryWriteTest, WrittenFieldsMatchSource) {
   }
 }
 
-// WP6-2 的第一条：写出必须读调用方给的那一层。这一条判的是 §6.22 那条口径——
-// Fortran 的「output always writes from itc」靠回显前后两次交换凑出源场那一帧，
-// C++ 不玩交换，所以两个时刻必须各读自己那一层。写出侧原先把层号写死成 `itp`
-// 并忽略调用方传来的形参，而单步测试结构上看不见（唯一被写过的一帧就是回显帧，
-// 那一帧本来就该读 itp）。两层各铺一个可区分的解析值，两帧分别用两层写，读回来
-// 各对各的——写死成任何一层的写法都会让其中一帧错。
+// First test of WP6-2: writing must read from the time level provided by the
+// caller. This checks the contract in §6.22 — Fortran's "output always writes
+// from itc" relies on two swaps before and after echo to produce the source
+// frame, whereas C++ does not swap, so the two times must each read their own
+// level. Previously the writer hardcoded `itp` and ignored the caller's
+// parameter, which single-step tests could not catch structurally (the only
+// written frame was the echo frame, which is supposed to read itp). Fill both
+// levels with distinguishable analytic values, write two frames using each
+// level respectively, and read them back to verify each matches — hardcoding
+// either level will break one of the frames.
 TEST_F(PrimaryWriteTest, TimeLevelArgumentDecidesWhatLandsInTheFile) {
   ASSERT_FALSE(names_.empty());
   FillAnalytic(state_->tn, state_->itp, 0.0);
   FillAnalytic(state_->tn, state_->itc, 0.5);
-  // 两层必须真的不同，否则上面那句「各对各的」就是一句空话。
+  // The two levels must actually differ, otherwise the per-level check above is vacuous.
   ASSERT_NE(state_->tn(1, domain_->Lon0(), domain_->Lat0(), state_->itp),
             state_->tn(1, domain_->Lon0(), domain_->Lat0(), state_->itc));
 
@@ -331,8 +347,10 @@ TEST_F(PrimaryWriteTest, TimeLevelArgumentDecidesWhatLandsInTheFile) {
   AllRanksExpect(ok, "写出的帧与给定的时间层不符：" + detail, __LINE__);
 }
 
-// 追加不许动前面的帧，也不许重定义坐标。这一条把「每次调用都 NC_CLOBBER 重建」
-// 那个形状钉死：如果第二帧其实重建了文件，time 维就只有 1，mtime 也只剩一条。
+// Appending must not touch earlier frames or redefine coordinates. This pins
+// down the bug where every call recreates the file with NC_CLOBBER: if the
+// second frame recreated the file, the time dimension would have length 1 and
+// mtime would only have one entry.
 TEST_F(PrimaryWriteTest, AppendExtendsTheTimeAxisAndKeepsEarlierFrames) {
   ASSERT_FALSE(names_.empty());
   const std::vector<std::string> only_tn = {"TN"};
@@ -349,13 +367,16 @@ TEST_F(PrimaryWriteTest, AppendExtendsTheTimeAxisAndKeepsEarlierFrames) {
     ASSERT_TRUE(written.Ok()) << written.Error();
     ASSERT_TRUE(RecordMatchesAnalytic(written, 0, 0.0, &detail)) << detail;
   }
-  // NetCDF-4 底层是 HDF5，而 HDF5 的文件锁不允许「别的进程还开着同一个文件时
-  // 以写模式再打开」。np=16 下这一步不加 barrier 就会让 0 号秩的追加撞在某个还在
-  // 读回别的秩手上，报错是「无法打开 … 追加帧」。生产路径没这个问题（只有 0 号秩
-  // 开这个文件），是测试自己一边读一边写才需要的同步。
+  // NetCDF-4 is backed by HDF5, and HDF5 file locking forbids reopening a file
+  // for writing while another process still has it open. Under np=16, omitting
+  // this barrier would cause rank 0's append to collide with another rank still
+  // reading back, failing with "cannot open ... to append frame". The
+  // production path does not have this issue (only rank 0 opens the file); this
+  // sync is needed only because the test reads and writes in turns.
   MPI_Barrier(MPI_COMM_WORLD);
 
-  // 写第二帧之前改掉状态：源场那一帧必须原样留在第 0 帧里。
+  // Mutate state before writing the second frame: the source-frame data must
+  // remain intact in record 0.
   FillAnalytic(state_->tn, state_->itp, 7.0);
   const tiegcm::ModelTime later =
       tiegcm::AddSeconds(input_.source.start, input_.step_seconds);
@@ -378,7 +399,7 @@ TEST_F(PrimaryWriteTest, AppendExtendsTheTimeAxisAndKeepsEarlierFrames) {
   if (ok) {
     ok = RecordMatchesAnalytic(written, 1, 7.0, &detail);
   }
-  // 第二帧的 mtime 也得落在新的那条记录上。
+  // The second frame's mtime must also land on the new record.
   if (ok) {
     auto mtime = ReadIntVariable(written, "mtime");
     ok = mtime.has_value() && mtime->size() == 8 && (*mtime)[4] == later.day &&
@@ -389,8 +410,10 @@ TEST_F(PrimaryWriteTest, AppendExtendsTheTimeAxisAndKeepsEarlierFrames) {
   AllRanksExpect(ok, "追加一帧之后 time/mtime 或旧帧不对：" + detail, __LINE__);
 }
 
-// 换卷/新序列必须重建文件：Fortran 的 newseries_prim 走的就是这条路（`mxhist_prim`
-// 到点就换一个文件、帧号归零）。判据是 time 维回到 1 且第 0 帧是新写的那一份。
+// Volume rollover / new series must rebuild the file: Fortran's newseries_prim
+// takes this path (switching files and resetting frame index once `mxhist_prim`
+// is reached). Verified by time dimension returning to 1 and record 0 holding
+// the newly written data.
 TEST_F(PrimaryWriteTest, NewSeriesRebuildsTheFile) {
   ASSERT_FALSE(names_.empty());
   const std::vector<std::string> only_tn = {"TN"};
@@ -412,7 +435,7 @@ TEST_F(PrimaryWriteTest, NewSeriesRebuildsTheFile) {
     ASSERT_TRUE(DimensionLength(written, "time", &frames));
     ASSERT_EQ(frames, 2u);
   }
-  MPI_Barrier(MPI_COMM_WORLD);  // 同上：重建之前所有秩都必须已经放开这个文件。
+  MPI_Barrier(MPI_COMM_WORLD);  // Same as above: all ranks must release the file before rebuilding.
 
   FillAnalytic(state_->tn, state_->itp, 3.0);
   ASSERT_TRUE(tiegcm::WritePrimaryFrame(
@@ -436,12 +459,16 @@ TEST_F(PrimaryWriteTest, NewSeriesRebuildsTheFile) {
                  __LINE__);
 }
 
-// 这条判的是**写出的覆盖范围**，不是顶层的物理内容：`k` 循环真的走到 `lev1`，
-// 少写一层会在这里立刻露出来，因为它读的是第 `nlevp1` 层。顶层到底是实值还是
-// `1e36` 哨兵由产生它的内核决定，不由写出层决定（§6.22 更正后的口径：`TN/UN/VN/
-// TE/TI` 在推进出来的帧里顶层是哨兵，因为 `dt:406`/`duv:384`/`settei:695` 就地把它
-// 写成 `spval`；源回声帧的顶层是实值，因为源文件本身就是实值）。夹具把 `tn` 铺成
-// 解析值，所以这一层必须是那个解析值而不是哨兵。
+// This checks the **written coverage**, not the physical content of the top
+// level: the `k` loop actually reaches `lev1`, and dropping a level would be
+// caught immediately because it reads level `nlevp1`. Whether the top level is
+// real values or the `1e36` sentinel is determined by the kernel that produces
+// it, not the writer (revised rule in §6.22: `TN/UN/VN/TE/TI` have sentinels at
+// the top level in advanced frames because `dt:406`/`duv:384`/`settei:695`
+// overwrite it in place with `spval`; the source echo frame has real values at
+// the top level because the source file itself has real values). The fixture
+// fills `tn` with analytic values, so this level must contain those analytic
+// values rather than the sentinel.
 TEST_F(PrimaryWriteTest, TopLevelIsWrittenAndNotSilentlyDropped) {
   ASSERT_FALSE(names_.empty());
   const std::vector<std::string> only_tn = {"TN"};
@@ -466,7 +493,8 @@ TEST_F(PrimaryWriteTest, TopLevelIsWrittenAndNotSilentlyDropped) {
   bool ok = top.has_value() && !top->empty();
   if (ok) {
     for (std::size_t n = 0; n < top->size() && ok; ++n) {
-      // 夹具给的解析值在顶层是 k=nlev 那一档，量级 1e1，绝不会是 1e36。
+      // The fixture's analytic values at the top level are around k=nlev (~1e1),
+      // never 1e36.
       ok = (*top)[n] < 1.0e30;
       if (!ok) detail = "顶层写出的是哨兵";
     }
@@ -477,8 +505,10 @@ TEST_F(PrimaryWriteTest, TopLevelIsWrittenAndNotSilentlyDropped) {
   AllRanksExpect(ok, "顶层这一层不对：" + detail, __LINE__);
 }
 
-// 追加时文件里没有这个变量必须报错，而不是安静跳过——这条是「写出方不持有计数器、
-// 帧号向文件本身要」这个设计唯一的守卫：序列之间串了名字就会在这里响。
+// Appending a variable missing from the file must fail with an error rather than
+// silently skipping — this is the sole guard for the design where the writer
+// holds no counter and queries the frame index from the file itself: mismatched
+// variable lists between series will trigger here.
 TEST_F(PrimaryWriteTest, AppendRefusesAVariableTheSeriesDoesNotHave) {
   ASSERT_FALSE(names_.empty());
   const std::vector<std::string> only_tn = {"TN"};
@@ -496,12 +526,17 @@ TEST_F(PrimaryWriteTest, AppendRefusesAVariableTheSeriesDoesNotHave) {
                  __LINE__);
 }
 
-// 主循环与写出方的合成：钩子里放**真的** `WritePrimaryFrame`，跑三步（外加第 0 帧
-// 回显），文件里应当正好四帧、mtime 逐帧是各自的时刻、每帧的内容是那一帧写出时给的
-// 那一层。这条判的是三件各自被测过、但从未串起来的事：循环按日程决定「这一步要不要
-// 写」、循环把 `itp`/`itc` 作为参数交给钩子、写出方按文件自身的 time 维长度决定帧号
-// 而不持有任何计数。stub 的 step 钩子只往 `itc` 上铺一个新的解析值——推进物理不是
-// 本条的职责（那是 §6.23 那条），本条的职责是「一次推进对应一帧」。
+// Composition of the main loop and the writer: put the **real**
+// `WritePrimaryFrame` into the hook, run three steps (plus record 0 echo), and
+// verify the file ends up with exactly four frames, per-frame mtime matching
+// each step's timestamp, and per-frame content matching the time level passed
+// to the writer. This tests three things previously verified only in isolation:
+// the loop decides from the schedule whether to write at a step, passes
+// `itp`/`itc` to the hook, and the writer determines the record index from the
+// file's own `time` dimension length without holding any counter. The stub
+// `step` hook only fills a new analytic value onto `itc` — advancing physics
+// is not this test's job (see §6.23); its job is "one advance corresponds to
+// one frame".
 TEST_F(PrimaryWriteTest, TimeLoopWritesOneFramePerDueStep) {
   const std::vector<std::string> only_tn = {"TN"};
   const tiegcm::Grid& grid = input_.grid;
@@ -511,8 +546,8 @@ TEST_F(PrimaryWriteTest, TimeLoopWritesOneFramePerDueStep) {
   tiegcm::LoopHooks hooks;
   hooks.step = [&](int istep, tiegcm::ModelTime,
                    tiegcm::State* s) -> std::expected<void, std::string> {
-    // 每步往 itc 上铺一个独一档的值：第 n 步是 0.5+0.1n。写出读的就是 itc，
-    // 于是第 n 帧必须等于这一档。
+    // Fill a unique value onto `itc` each step: step n gets 0.5+0.1*n. The
+    // writer reads `itc`, so frame n must equal this value.
     FillAnalytic(s->tn, s->itc, 0.5 + 0.1 * istep);
     return {};
   };
@@ -537,7 +572,8 @@ TEST_F(PrimaryWriteTest, TimeLoopWritesOneFramePerDueStep) {
 
   auto ran = tiegcm::RunTimeLoop(loop, state_.get(), hooks);
   ASSERT_TRUE(ran.has_value()) << ran.error();
-  // 四帧：回显 + 三步。返回值记的是写出的时刻，与 §6.23 那条的口径一致。
+  // Four frames: echo + three steps. The return value records written timestamps,
+  // matching §6.23.
   ASSERT_EQ(ran->size(), 4u);
   MPI_Barrier(MPI_COMM_WORLD);
 
@@ -549,7 +585,7 @@ TEST_F(PrimaryWriteTest, TimeLoopWritesOneFramePerDueStep) {
   std::string detail;
   size_t frames = 0;
   bool ok = DimensionLength(written, "time", &frames) && frames == 4;
-  // 第 0 帧是源场那一层（offset 0），第 n 帧是第 n 步写在 itc 上的那一档。
+  // Frame 0 is the source level (offset 0); frame n is what step n wrote to itc.
   for (std::size_t rec = 0; ok && rec < 4; ++rec) {
     const double want = rec == 0 ? 0.0 : 0.5 + 0.1 * static_cast<double>(rec);
     ok = RecordMatchesAnalytic(written, rec, want, &detail);
@@ -557,7 +593,7 @@ TEST_F(PrimaryWriteTest, TimeLoopWritesOneFramePerDueStep) {
       detail += "（第 " + std::to_string(rec) + " 帧）";
     }
   }
-  // mtime 逐帧对：第 n 帧是 start + n*step。
+  // Check mtime per frame: frame n is start + n*step.
   if (ok) {
     auto mtime = ReadIntVariable(written, "mtime");
     ok = mtime.has_value() && mtime->size() == 16;
@@ -577,7 +613,8 @@ TEST_F(PrimaryWriteTest, TimeLoopWritesOneFramePerDueStep) {
   AllRanksExpect(ok, "循环与写出的合成不对：" + detail, __LINE__);
 }
 
-// 不加载一天算例：5° 网格上只写 TN，max_histories=2，第三帧必须落到 stem_2。
+// Without loading a 1-day case: write only TN on a 5-deg grid with
+// max_histories=2; the third frame must roll over to stem_2.
 TEST(PrimaryWrite, RollsWhenTheVolumeReachesTwoFrames) {
   int rank = 0;
   int size = 1;
@@ -707,7 +744,8 @@ TEST(PrimaryWrite, WritesMagneticAxesAndLowerBoundary) {
                                       &gzigm1,  &gzigm2,  &gnsrhs};
   tiegcm::HistoryNotes notes{
       21600, "HEELIS", 2002, tiegcm::ModelTime{80, 0, 0, 0}, 30, 1};
-  // 极光参数、参考压力与潮汐：值本身不重要，重要的是每帧写的是 notes 里那份。
+  // Aurora parameters, reference pressure, and tides: exact values do not matter;
+  // what matters is that each frame writes the values from `notes`.
   notes.e1 = 1.5;
   notes.e2 = 2.5;
   notes.h1 = 0.25;
@@ -830,7 +868,7 @@ TEST(PrimaryWrite, WritesMagneticAxesAndLowerBoundary) {
         ok &&
         nc_get_att_int(ncid, NC_GLOBAL, "delhist_secs", &delhist) == NC_NOERR &&
         delhist == 21600;
-    // 时钟变量：两帧给 0 与 6 h，起点取 day 80 的 00:00。
+    // Time variables: two frames at 0 h and 6 h, starting at day 80 00:00.
     int time_var = 0;
     double time0 = -1;
     double time1 = -1;
@@ -881,7 +919,7 @@ TEST(PrimaryWrite, WritesMagneticAxesAndLowerBoundary) {
          nc_get_var1_int(ncid, ntask_var, &zero, &tasks) == NC_NOERR &&
          nc_get_var1_int(ncid, mage_var, &zero, &mage) == NC_NOERR &&
          advance == 1 && tasks == size && mage == 0;
-    // 极光参数、参考压力与潮汐。
+    // Aurora parameters, reference pressure, and tides.
     double e1 = 0;
     double crit2 = 0;
     double p0 = 0;
@@ -933,7 +971,7 @@ TEST(PrimaryWrite, WritesMagneticAxesAndLowerBoundary) {
     ok = ok && file_text("gpi_ncfile", 0) == "gpi_test.nc" &&
          file_text("gswm_mi_di_ncfile", 1) == "di_test.nc" &&
          file_text("ncep_ncfile", 0) == "[none]";
-    // mag 在 Fortran 里只定义、从不写，参考文件里是 fill。
+    // `mag` is only defined and never written in Fortran; it is fill value in the reference file.
     int mag_var = 0;
     double mag0 = 0;
     const size_t mag_at[2] = {0, 0};

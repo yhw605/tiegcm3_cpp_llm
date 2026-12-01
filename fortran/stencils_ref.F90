@@ -1,14 +1,18 @@
-! stencils_ref.F90 — pdynamo 系数装配链的自足参考实现（用于验证 C++ 移植）。
+! stencils_ref.F90 -- Standalone reference implementation of the pdynamo
+! stencil assembly chain (for validating the C++ port).
 !
-! 数学部分逐行取自 tiegcm/src/pdynamo.F 的 stencils/htrpex/cnmmod/edges/divide/
-! stenmd 与 tiegcm/src/colath.F，去掉了 pdynamo_module/cons_module/aurora_module/
-! mpi 依赖：所有输入（zigm*_glb、rhs_glb、phihm、ylatm/ylonm、极光椭圆参数、网格
-! 常数）经 bind(C) 从 C++ 注入到与原模块同形状的数组里。只装配**最细网格**的
-! 未修改模板 cofum 与右端 c0(:,:,10)（多重网格 cee 粗层不装配，因为 C++ 用直接解
-! 替代了 mudpack）。列主序数组形状与原版一致，故数值等价。
+! The math is taken line-by-line from stencils/htrpex/cnmmod/edges/divide/stenmd
+! in tiegcm/src/pdynamo.F and tiegcm/src/colath.F, removing
+! pdynamo_module/cons_module/aurora_module/mpi dependencies: all inputs
+! (zigm*_glb, rhs_glb, phihm, ylatm/ylonm, auroral oval parameters, grid
+! constants) are injected via bind(C) from C++ into arrays matching the original
+! module shapes. Only the **finest-grid** unmodified stencil `cofum` and RHS
+! `c0(:,:,10)` are assembled (coarse multigrid `cee` levels are skipped because
+! C++ replaces mudpack with a direct solver). Column-major array shapes match the
+! original, ensuring numerical equivalence.
 !
-! 用 gfortran -fdefault-real-8 -fdefault-double-8 编译：real 为 8 字节，与
-! C++ double / real(c_double) 同 kind。
+! Compiled with gfortran -fdefault-real-8 -fdefault-double-8: real is 8 bytes,
+! matching C++ double / real(c_double).
 module stencils_ref
   use, intrinsic :: iso_c_binding
   implicit none
@@ -16,7 +20,7 @@ module stencils_ref
 contains
 
 !-----------------------------------------------------------------------
-! colath.F verbatim（非 GAMERA 分支），输出 pfrac(nmlonp1,nmlat0)。
+! colath.F verbatim (non-GAMERA branch), outputs pfrac(nmlonp1,nmlat0).
   subroutine colath_core(ylatm,ylonm,nmlat,nmlonp1,nmlat0, &
        theta0,offc,dskofc,sunlon,rtd,dtr,pfrac)
     implicit none
@@ -55,7 +59,7 @@ contains
   end subroutine colath_core
 
 !-----------------------------------------------------------------------
-! htrpex verbatim（pdynamo.F:3327-3356），nres_grid=5 → 延拓 ±16。
+! htrpex verbatim (pdynamo.F:3327-3356), nres_grid=5 -> +/-16 extension.
   subroutine htrpex_ref(coeff,nmlon0,nmlat0,sym,wkarray)
     implicit none
     integer,intent(in) :: nmlon0,nmlat0
@@ -77,8 +81,8 @@ contains
   end subroutine htrpex_ref
 
 !-----------------------------------------------------------------------
-! cnmmod verbatim（pdynamo.F:3501-3690），最细网格 nlon=nmlon0,nlat=nmlat0。
-! 同时累加修正模板 c 与未修改模板 cofum。
+! cnmmod verbatim (pdynamo.F:3501-3690), finest grid nlon=nmlon0, nlat=nmlat0.
+! Accumulates both modified stencil `c` and unmodified stencil `cofum`.
   subroutine cnmmod_ref(nmlon0,nlon,nlat,c,ncoef,wkarray,cofum)
     implicit none
     integer,intent(in) :: nmlon0,nlon,nlat,ncoef
@@ -223,7 +227,7 @@ contains
   end subroutine cnmmod_ref
 
 !-----------------------------------------------------------------------
-! edges verbatim（pdynamo.F:3712-3731）。
+! edges verbatim (pdynamo.F:3712-3731).
   subroutine edges_ref(c,nlon,nlat)
     implicit none
     integer,intent(in) :: nlon,nlat
@@ -240,7 +244,7 @@ contains
   end subroutine edges_ref
 
 !-----------------------------------------------------------------------
-! divide verbatim（pdynamo.F:3733-3763）。
+! divide verbatim (pdynamo.F:3733-3763).
   subroutine divide_ref(c,nlon,nlat,nlon0,cs)
     implicit none
     integer,intent(in) :: nlon,nlat,nlon0
@@ -259,7 +263,7 @@ contains
   end subroutine divide_ref
 
 !-----------------------------------------------------------------------
-! stenmd verbatim（pdynamo.F:3765-3832），nint=1（最细网格）。
+! stenmd verbatim (pdynamo.F:3765-3832), nint=1 (finest grid).
   subroutine stenmd_ref(inlon,inlat,c,cofum,phihm,pfrac,nmlon0,dlatm,dtr)
     implicit none
     integer,intent(in) :: inlon,inlat,nmlon0
@@ -304,7 +308,7 @@ contains
   end subroutine stenmd_ref
 
 !-----------------------------------------------------------------------
-! stencils 主体（最细网格部分）verbatim（pdynamo.F:2999-3240 去掉多重网格 cee）。
+! Main body of stencils (finest-grid portion) verbatim (pdynamo.F:2999-3240, without multigrid cee).
   subroutine stencils_core(zigm11_glb,zigm22_glb,zigmc_glb,zigm2_glb,rhs_glb, &
        phihm_glb,pfrac,nmlonp1,nmlat,nmlon0,nmlat0,nmlath,dlatm,dlonm,dtr, &
        pi_dyn,cofum,c0rhs)
@@ -381,7 +385,7 @@ contains
     call htrpex_ref(zslice,nmlon0,nmlat0,sym,wkarray)
     call cnmmod_ref(nmlon0,nmlon0,nmlat0,c0,3,wkarray,cofum)
 
-! RHS（stencils:3106-3112）
+! RHS (stencils:3106-3112)
     do j = 1,nmlat0
       jj = nmlath-nmlat0+j
       do i = 1,nmlon0
@@ -400,7 +404,7 @@ contains
       c0(i,nmlat0,10) = 1.
     enddo
 
-! phihm(1,nmlat0) 序列结合 → 列 nmlat0..nmlat（赤道→北极）
+! phihm(1,nmlat0) sequential association -> rows nmlat0..nmlat (equator -> north pole)
     do j=1,nmlat0
       do i=1,nmlon0
         phihm_sl(i,j) = phihm_glb(i,nmlat0-1+j)
@@ -417,14 +421,14 @@ contains
   end subroutine stencils_core
 
 !-----------------------------------------------------------------------
-! bind(C) 包装：扁平缓冲（C++ 行主序）↔ 列主序 Fortran 数组的转置在此完成。
+! bind(C) wrapper: transposes flat buffers (C++ row-major) <-> column-major Fortran arrays.
   subroutine tiegcm_stencils_colath(cylatm,cylonm,cnmlat,cnmlonp1,cnmlat0, &
        ctheta0,coffc,cdskofc,csunlon,crtd,cdtr,cpfrac) bind(C)
     integer(c_int),value,intent(in) :: cnmlat,cnmlonp1,cnmlat0
     real(c_double),intent(in) :: cylatm(cnmlat),cylonm(cnmlonp1)
     real(c_double),intent(in) :: ctheta0(2),coffc(2),cdskofc(2)
     real(c_double),value,intent(in) :: csunlon,crtd,cdtr
-    real(c_double),intent(out) :: cpfrac(*)   ! 行主序 [(j-1)*cnmlonp1+(i-1)]
+    real(c_double),intent(out) :: cpfrac(*)   ! row-major [(j-1)*cnmlonp1+(i-1)]
     real :: ylatm(cnmlat),ylonm(cnmlonp1),theta0(2),offc(2),dskofc(2)
     real :: pfrac(cnmlonp1,cnmlat0)
     integer :: i,j
@@ -447,9 +451,9 @@ contains
        cdlatm,cdlonm,cdtr,pi_dyn,ccofum,cc0rhs) bind(C)
     integer(c_int),value,intent(in) :: cnmlonp1,cnmlat,cnmlon0,cnmlat0,cnmlath
     real(c_double),intent(in) :: czigm11(*),czigm22(*),czigmc(*),czigm2(*), &
-       crhs(*),cphihm(*),cpfrac(*)   ! 均行主序 [(jj-1)*cnmlonp1+(i-1)]
+       crhs(*),cphihm(*),cpfrac(*)   ! all row-major [(jj-1)*cnmlonp1+(i-1)]
     real(c_double),value,intent(in) :: cdlatm,cdlonm,cdtr,pi_dyn
-    real(c_double),intent(out) :: ccofum(*),cc0rhs(*)  ! 行主序
+    real(c_double),intent(out) :: ccofum(*),cc0rhs(*)  ! row-major
     real :: z11(cnmlonp1,cnmlat),z22(cnmlonp1,cnmlat),zc(cnmlonp1,cnmlat), &
        z2(cnmlonp1,cnmlat),rhs(cnmlonp1,cnmlat),phihm(cnmlonp1,cnmlat)
     real :: pfrac(cnmlonp1,cnmlat0)

@@ -7,14 +7,16 @@
 
 namespace tiegcm {
 
-// current.F90 的 noso_coef + noso_crrt。只在 current_kq>0 时调用。
+// noso_coef + noso_crrt from current.F90. Called only when current_kq > 0.
 //
-// 电导是折叠半球之前的整域场（pdynamo.F:1613 的 gather 在 foldhem 之前）。
-// 二维场经度最快，[(j-1)*(nmlon+1)+(i-1)]，j=1 南极、j=nmlat 北极。
-// phim 是高纬混合之后的 phim2d。
+// Conductances are full-domain fields before hemisphere folding (the gather at
+// pdynamo.F:1613 occurs before foldhem).
+// 2D fields are longitude-fastest, [(j-1)*(nmlon+1)+(i-1)], with j=1 south pole
+// and j=nmlat north pole. phim is phim2d after high-latitude blending.
 //
-// r0 与调用方同一长度单位。length_to_m 把它换成米：Fortran 的厘米用 1e-2，
-// 这条链的千米用 1e3。两者乘出来都是 r0[m]，等于源码里的 r0*1e-2。
+// r0 uses the caller's length unit. length_to_m converts it to meters: 1e-2 for
+// Fortran's cm, 1e3 for this chain's km. Either yields r0[m], matching r0*1e-2
+// in the source.
 struct ConductanceCurrentInput {
   int nmlat = 0;
   int nmlon = 0;
@@ -25,14 +27,15 @@ struct ConductanceCurrentInput {
 };
 
 struct ConductanceCurrent {
-  std::vector<double> jqr;  // nscrrt，向上电流，A/m^2
+  std::vector<double> jqr;  // nscrrt, upward current, A/m^2
 };
 
 [[nodiscard]] std::expected<ConductanceCurrent, std::string>
 ConductanceCurrentFromPotential(const ConductanceCurrentInput& in);
 
-// noso_crdens。三维场 k 最快，k=1 是 mlev0，k=nmlev 是 mlev1。
-// ed1/ed2 是 pthreed 的 ed13d/ed23d（V/m）。zpot 与 r0/re/h0 同一长度单位。
+// noso_crdens. 3D fields have k fastest, k=1 at mlev0 and k=nmlev at mlev1.
+// ed1/ed2 are ed13d/ed23d from pthreed (V/m). zpot uses the same length unit
+// as r0/re/h0.
 struct ShellCurrentInput {
   int nmlat = 0;
   int nmlon = 0;
@@ -48,19 +51,21 @@ struct ShellCurrentInput {
 };
 
 struct ShellCurrent {
-  std::vector<double> je1, je2;      // (nmlon+1)*nmlat*nmlev，k 最快
+  std::vector<double> je1, je2;      // (nmlon+1)*nmlat*nmlev, k fastest
   std::vector<double> kqphi, kqlam;  // (nmlon+1)*nmlat
 };
 
 [[nodiscard]] std::expected<ShellCurrent, std::string> ShellCurrentDensity(
     const ShellCurrentInput& in);
 
-// mage_coupling.F 的 mage_ucurrent。rim1/rim2 是折叠前的整域场，不含经度晕区，
-// 布局 [(j-1)*(nmlon+1)+(i-1)]。单任务晕区按 mp_mag_halos 补：i=0 取第 nmlon
-// 列，i=nmlonp1+1 取第 2 列。北极分母用 cs(0)，即 mlat0=1 时的晕区纬度。
-// 周期列在导数之后写成第 1 列（多任务那次接收；重网格丢掉这一列）。
-// r0 与调用方同一长度。dfac = r0*length_to_m，等于源码 r0[cm]*1e-2。
-// 这条链的千米用 1e3。
+// mage_ucurrent from mage_coupling.F. rim1/rim2 are full-domain fields before
+// folding, without longitude halos, laid out as [(j-1)*(nmlon+1)+(i-1)].
+// Single-task halos are filled per mp_mag_halos: i=0 takes column nmlon and
+// i=nmlonp1+1 takes column 2. The north-pole denominator uses cs(0), i.e. the
+// halo latitude when mlat0=1. The periodic column is written as column 1 after
+// differentiation (matching the multi-task receive; regridding drops that column).
+// r0 uses the caller's length unit. dfac = r0*length_to_m, matching r0[cm]*1e-2
+// in the source; this chain's km uses 1e3.
 [[nodiscard]] std::expected<std::vector<double>, std::string>
 MageNeutralCurrent(const std::vector<double>& rim1,
                    const std::vector<double>& rim2, int nmlon, int nmlat,

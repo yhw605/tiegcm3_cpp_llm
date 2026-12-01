@@ -5,7 +5,7 @@
 
 namespace tiegcm {
 
-// matutil.F90 的 matinv3：伴随矩阵除以行列式。Eigen 为列主序。
+// matinv3 from matutil.F90: adjugate matrix divided by determinant. Eigen is column-major.
 inline Eigen::Matrix<double, 3, 3> Inverse3(
     const Eigen::Matrix<double, 3, 3>& a) {
   const double det = a(0, 0) * a(1, 1) * a(2, 2) - a(0, 0) * a(1, 2) * a(2, 1) -

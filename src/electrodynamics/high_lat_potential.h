@@ -13,28 +13,32 @@
 
 namespace tiegcm {
 
-// 高纬经验电位模型的输入。日期供 Weimer 求偶极倾角；IMF/太阳风供 Weimer 定
-// SCHA 系数；ctpoten 是 Heelis 的跨极电位输入（Weimer 会用派生值覆盖输出的
-// ctpoten）。对应 aurora.F 的 aurora_cons 与 wei05sc.F 的 weimer05 入参。
+// Inputs for empirical high-latitude potential models. Date is used by Weimer
+// to compute dipole tilt; IMF/solar wind determine Weimer SCHA coefficients;
+// ctpoten is the cross-polar-cap potential input for Heelis (Weimer overwrites
+// the output ctpoten with its derived value). Corresponds to aurora_cons in
+// aurora.F and weimer05 arguments in wei05sc.F.
 struct HighLatInput {
-  int iyear = 0;       // 4 位年
-  int iday = 0;        // 年积日
-  double ut_hr = 0;    // 世界时（小时）
+  int iyear = 0;       // 4-digit year
+  int iday = 0;        // day of year
+  double ut_hr = 0;    // universal time (hours)
   double by_imf = 0;   // IMF By (nT)
   double bz_imf = 0;   // IMF Bz (nT)
-  double swvel = 0;    // 太阳风速 (km/s)
-  double swden = 0;    // 太阳风密度 (cm^-3)
-  double ctpoten = 0;  // Heelis 跨极电位 (kV)
-  double power = 0;    // 半球功率 (GW)，wei05loc 用它定极光半径
+  double swvel = 0;    // solar wind speed (km/s)
+  double swden = 0;    // solar wind density (cm^-3)
+  double ctpoten = 0;  // Heelis cross-polar-cap potential (kV)
+  double power = 0;    // hemispheric power (GW), used by wei05loc for auroral oval radius
 };
 
-// 输出：磁网格上的高纬电位 phihm（(nmlon+1)*nmlat 列主序，单位 V，下标 (i,j)
-// 在 (j-1)*(nmlon+1)+(i-1)；末列 = 首列，经度周期）与跨极电位 ctpoten (kV)。
+// Output: high-latitude potential phihm on the magnetic grid ((nmlon+1)*nmlat
+// column-major, in V; index (i,j) is at (j-1)*(nmlon+1)+(i-1); last col =
+// first col, periodic in longitude) and cross-polar-cap potential ctpoten (kV).
 struct HighLatOutput {
   std::vector<double> phihm;
   double ctpoten = 0;
-  // wei05loc（wei05sc.F:1415）。下标 0 = 南半球、1 = 北半球，角度为弧度。
-  // Heelis 不写这些：has_weimer_oval 为假，调用方继续用 aurora_cons。
+  // wei05loc (wei05sc.F:1415). Index 0 = southern hemisphere, 1 = northern
+  // hemisphere; angles in radians. Heelis does not populate these:
+  // has_weimer_oval is false, and the caller keeps using aurora_cons.
   bool has_weimer_oval = false;
   std::array<double, 2> theta0{};
   std::array<double, 2> offc{};
@@ -46,27 +50,29 @@ struct HighLatOutput {
   std::array<double, 2> rrad{};
 };
 
-// 高纬电位模型的抽象接口：heelis.F / wei05sc.F 两条路径的统一入口，由
-// potential_model 选择。最终阶段两者均为纯 C++ 实现。
+// Abstract interface for high-latitude potential models: unified entry point
+// for the heelis.F / wei05sc.F paths, selected by potential_model. Both will
+// ultimately be pure C++ implementations.
 class HighLatPotential {
  public:
   virtual ~HighLatPotential() = default;
-  // sunlon_rad：太阳偶极经度（弧度），即 Fortran 的 sunlons(1)。
+  // sunlon_rad: solar dipole longitude (radians), i.e., Fortran's sunlons(1).
   virtual HighLatOutput Compute(const MagneticGrid& grid, double sunlon_rad,
                                 const HighLatInput& in) = 0;
 };
 
-// Heelis 模型：AuroraConsHeelis(ctpoten, byimf) -> HeelisPotential。
-// ctpoten 直接透传（Heelis 不派生跨极电位）。
+// Heelis model: AuroraConsHeelis(ctpoten, byimf) -> HeelisPotential.
+// ctpoten passes through verbatim (Heelis does not derive a cross-polar potential).
 class HeelisPotentialModel : public HighLatPotential {
  public:
   HighLatOutput Compute(const MagneticGrid& grid, double sunlon_rad,
                         const HighLatInput& in) override;
 };
 
-// Weimer 2005 模型：镜像 wei05sc.F 的 weimer05 编排——分南/北半球各调一次
-// SetModel(epot) + 逐点 EpotValue，kV->V，末列周期填充，weictpoten/ctpoten
-// 取自各半球 phihm 的极值（含 0 基准）。
+// Weimer 2005 model: mirrors weimer05 orchestration in wei05sc.F -- calls
+// SetModel(epot) + pointwise EpotValue separately for SH/NH, converts kV->V,
+// fills periodic end column, and sets weictpoten/ctpoten from each hemisphere's
+// phihm extrema (including 0 reference).
 class WeimerPotentialModel : public HighLatPotential {
  public:
   explicit WeimerPotentialModel(WeimerCoeffs coeffs);
@@ -77,16 +83,18 @@ class WeimerPotentialModel : public HighLatPotential {
   WeimerModel model_;
 };
 
-// advance.F 的电位开关。WEIMER / WEIMER05 调 weimer05。WEIMER01 在源码里没有
-// 对应子程序，落到 else，把 phihm 清零；名字前六个字符仍是 WEIMER，所以
-// 功率、Kp 和 IMF 的检查跟 WEIMER05 走。空名字按 HEELIS。
+// Potential switch from advance.F. WEIMER / WEIMER05 invoke weimer05. WEIMER01
+// has no corresponding subroutine in source and falls into the else branch,
+// zeroing phihm; its first six characters are still WEIMER, so power, Kp, and
+// IMF checks follow WEIMER05. Empty name defaults to HEELIS.
 struct PotentialModelKind {
   bool heelis = false;
   bool weimer05 = false;
   bool weimer01 = false;
   bool none = false;
-  // 有 amienh/amiesh 时 input 把名字改成 AMIE。电位本身在 getamie 之后用
-  // tiepot 覆盖；这里只表示名字合法，不表示 phihm 已经换成了 AMIE。
+  // When amienh/amiesh is present, input renames it to AMIE. The potential
+  // itself is overwritten with tiepot after getamie; this flag only marks the
+  // name as valid, not that phihm has already been replaced by AMIE.
   bool amie = false;
 
   [[nodiscard]] bool WeimerPrefix() const { return weimer05 || weimer01; }
@@ -98,8 +106,9 @@ struct PotentialModelKind {
 
 [[nodiscard]] PotentialModelKind ClassifyPotentialModel(std::string_view name);
 
-// 按 potential_model 名字构造（"HEELIS" / "WEIMER"，大小写不敏感）。WEIMER
-// 需要系数文件 wei05sc_ncfile；读取失败返回错误串。
+// Construct by potential_model name ("HEELIS" / "WEIMER", case-insensitive).
+// WEIMER requires the coefficient file wei05sc_ncfile; returns error string on
+// read failure.
 [[nodiscard]] std::expected<std::unique_ptr<HighLatPotential>, std::string>
 MakeHighLatPotential(const std::string& potential_model,
                      const std::string& wei05sc_ncfile);

@@ -1,14 +1,19 @@
-! ESMF 的单 PET 初始化。dynamo 重网格的 C 接口在"整网格都在本 PET"的前提
-! 下建规则网格；ESMF 默认按当前 VM 的 PET 切分网格，np>1 时本地坐标就不是整
-! 网格（FillCoords 会失败）。这里在 MPI 已初始化时用一个只含本 rank 的
-! communicator 初始化 ESMF，于是每个 rank 各自持有一份完整的单 PET ESMF 环境。
-! 未初始化 MPI 时（无 mpi_main 的单测）交给 ESMF 自己开 MPI，此时世界只有一个
-! 进程，同样是单 PET。
+! Single-PET ESMF initialization. The C interface for dynamo regridding creates
+! regular grids assuming the entire grid resides on the local PET; by default
+! ESMF partitions grids across the current VM's PETs, so for np>1 local
+! coordinates are not the full grid (FillCoords would fail). When MPI is
+! already initialized, we initialize ESMF with a single-rank communicator so
+! each rank holds a complete single-PET ESMF environment. When MPI is not
+! initialized (unit tests without mpi_main), ESMF initializes MPI itself with
+! one world process, which is also a single PET.
 !
-! 「单 PET」并不自动等于「各 rank 重网格结果逐位相同」：目的网格上有些点落在源
-! 覆盖范围之外，ESMF 的路由对它们是「不写」，于是这些点拿到的是那块 field 内存的
-! 上一次残留，随 rank、随堆的分配图案漂 1-2 位（20 号 §6.71 的实测）。逐位相同现
-! 在靠 esmf_regrid.cc 的 Run() 在 apply 前把目的场清零来保证，不靠这里。
+! "Single PET" does not automatically imply "bitwise-identical regrid results
+! across ranks": some destination grid points fall outside the source coverage,
+! and ESMF's route leaves them untouched, so those points retain leftover
+! memory from previous field allocations and drift by 1-2 bits depending on
+! rank and heap allocation patterns (measured in doc 20 §6.71). Bitwise
+! identity is now ensured by zeroing the destination field before applying in
+! esmf_regrid.cc Run(), rather than here.
 subroutine esmf_single_init() bind(C,name="esmf_single_init")
   use ESMF
   use, intrinsic :: iso_c_binding
@@ -16,8 +21,9 @@ subroutine esmf_single_init() bind(C,name="esmf_single_init")
   integer :: rc, ierr
   logical :: mpi_on
   include 'mpif.h'
-  ! ierr 必须显式传：mpif.h 的接口把它当写出参数，单参调用会把垃圾指针写坏
-  ! （实测在 PMPI_Initialized_f 里撞 0xffffffc0）。
+  ! ierr must be passed explicitly: the mpif.h interface treats it as an out
+  ! parameter, so a single-argument call corrupts a garbage pointer (observed
+  ! hitting 0xffffffc0 inside PMPI_Initialized_f).
   call MPI_Initialized(mpi_on, ierr)
   if (mpi_on) then
     call ESMF_Initialize(mpiCommunicator=MPI_COMM_SELF, &

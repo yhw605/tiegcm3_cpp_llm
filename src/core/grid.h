@@ -8,7 +8,7 @@
 
 namespace tiegcm {
 
-// JSON `grid` 对象。zibot 省略时为 -7。
+// JSON `grid` object. zibot defaults to -7 when omitted.
 struct GridSpec {
   double dlat_deg = 0;
   double dlon_deg = 0;
@@ -19,10 +19,10 @@ struct GridSpec {
   double glon1_deg = 0;
 };
 
-// 与 tiegcmrun 的 resolution_solver 一致。分辨率未知时没有值。
+// Matches tiegcmrun's resolution_solver. Returns std::nullopt for unknown resolutions.
 [[nodiscard]] std::optional<int> RecommendedStepSeconds(double dlat_deg);
 
-// 由 GridSpec 按 params.F / set_geogrid 推出的网格。下标从 1 计。
+// Grid derived from GridSpec per params.F / set_geogrid. 1-based indexing.
 class Grid {
  public:
   Grid() = default;
@@ -44,7 +44,7 @@ class Grid {
   [[nodiscard]] int NmlevDiff() const { return nmlev_diff_; }
   [[nodiscard]] int Nmlevp1() const { return nlevp1_ + nmlev_diff_; }
 
-  // 1-based，与 Fortran 的 glon/glat/zpmid/zpint 一致。
+  // 1-based, matching Fortran's glon/glat/zpmid/zpint.
   [[nodiscard]] double Glon(int i) const;
   [[nodiscard]] double Glat(int j) const;
   [[nodiscard]] double Zpmid(int k) const;

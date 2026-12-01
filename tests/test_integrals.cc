@@ -1,5 +1,7 @@
-// pdynamo 场线积分链（fieldline_integrals + complete_integrals）纯 C++ 与
-// Fortran 参考逐点对拍。输入为制造的光滑 3D/2D 磁场量（列 nmlonp1 = 列 1 周期）。
+// Pointwise comparison between pure C++ and Fortran reference for the pdynamo
+// field-line integral chain (fieldline_integrals + complete_integrals). Inputs
+// are synthetic smooth 3D/2D magnetic fields (column nmlonp1 = column 1
+// periodic).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -47,7 +49,7 @@ class IntegralsTest : public ::testing::Test {
     in_.re = 6371.0;
     in_.r0 = in_.re + 90.0;  // h0 = 90 km
     in_.ylatm = mag_.ylatm;
-    in_.rcos0s = mag_.rcos0s;  // 真实 consdyn rcos0s
+    in_.rcos0s = mag_.rcos0s;  // Real consdyn rcos0s
 
     const int nmlonp1 = in_.nmlon + 1;
     const std::size_t n2 =
@@ -56,7 +58,7 @@ class IntegralsTest : public ::testing::Test {
     const std::size_t ne =
         static_cast<std::size_t>(nmlonp1) * static_cast<std::size_t>(in_.nmlev);
 
-    // dt1dts：制造正值（corfac 的分母，须非零）。
+    // dt1dts: synthetic positive values (denominator of corfac; must be nonzero).
     in_.dt1dts.resize(in_.nmlat);
     for (int j = 0; j < in_.nmlat; ++j) {
       in_.dt1dts[j] = 1.0 + 0.1 * std::cos(mag_.ylatm[j]);
@@ -79,7 +81,7 @@ class IntegralsTest : public ::testing::Test {
           }
         }
       }
-      // 经度周期列 nmlonp1 = 列 1
+      // Periodic longitude column nmlonp1 = column 1
       for (int j = 1; j <= in_.nmlat; ++j) {
         for (int k = 1; k <= in_.nmlev; ++k) {
           v[(static_cast<std::size_t>(j - 1) * nmlonp1 + (nmlonp1 - 1)) *
@@ -129,7 +131,8 @@ class IntegralsTest : public ::testing::Test {
     in_.adotv2_mag = F3(8.0, 2.5, 2);
     in_.je1pg_mag = F3(1.0e-6, 3.0e-7, 0);
     in_.je2pg_mag = F3(8.0e-7, 2.0e-7, 1);
-    // zpot：随层递增的高度（km），保证 ra-r 有正有零（触发 max(0,·)）。
+    // zpot: height (km) increasing with level, ensuring ra-r has both positive
+    // and zero values (triggering max(0, .)).
     {
       std::vector<double> v(n3, 0.0);
       for (int j = 1; j <= in_.nmlat; ++j) {
@@ -210,11 +213,11 @@ class IntegralsTest : public ::testing::Test {
     cmp("rim1", c.rim1, fr1);
     cmp("rim2", c.rim2, fr2);
     cmp("zigm1", c.zigm1, fz1);
-    // 缓存取数（rhspde 复用）也须逐点一致。
+    // Cached values (reused by rhspde) must also match pointwise.
     cmp("feq_jpm1", c.feq_jpm1, ffeq);
     cmp("fpole_jpm2", c.fpole_jpm2, ffpole);
 
-    // ---- rhspde：C++ DynamoRhs / RhsNhemToGlb vs Fortran ----
+    // ---- rhspde: C++ DynamoRhs / RhsNhemToGlb vs Fortran ----
     tiegcm::DynamoRhsInput ri;
     ri.nmlat = in_.nmlat;
     ri.nmlon = in_.nmlon;
@@ -250,7 +253,8 @@ TEST_F(IntegralsTest, MatchesFortranWithPressureGradientCurrent) {
   RunCase(/*current_pg=*/true);
 }
 
-// 折叠/周期/对称性结构检查（与 Fortran 无关的物理不变量）。
+// Folding / periodicity / symmetry structural checks (physical invariants
+// independent of Fortran).
 TEST_F(IntegralsTest, OutputIsPeriodicAndNorthFolded) {
   in_.current_pg = false;
   auto res = tiegcm::DynamoFieldlineIntegrals(in_);
@@ -261,21 +265,26 @@ TEST_F(IntegralsTest, OutputIsPeriodicAndNorthFolded) {
   auto at = [&](const std::vector<double>& v, int i, int j) {
     return v[static_cast<std::size_t>(j - 1) * nmlonp1 + (i - 1)];
   };
-  // 周期列 nmlonp1 == 列 1（全纬）。
+  // Periodic column nmlonp1 == column 1 (all latitudes).
   for (int j = 1; j <= in_.nmlat; ++j) {
     EXPECT_DOUBLE_EQ(at(c.zigm11, nmlonp1, j), at(c.zigm11, 1, j));
     EXPECT_DOUBLE_EQ(at(c.rim2, nmlonp1, j), at(c.rim2, 1, j));
   }
-  // zigmc 在北半球（含赤道）已变号：与南半球镜像点符号相反量级不必相等，
-  // 但赤道行应有限且非零。
+  // zigmc has flipped sign in NH (including the equator): opposite sign to the
+  // SH mirror point (magnitude need not match), and the equatorial row should
+  // be finite and nonzero.
   EXPECT_TRUE(std::isfinite(at(c.zigmc, 5, nmlath)));
 }
 
-// rhspde 布局契约：rhs_nhem 仅北半球（j>=jlateq）有值、南半球为 0；
-// 经 gather_pdyn 重排后 rhs_glb 仅装配行（1..jlateq）有值、其余（jlateq+1..nmlat）为 0。
-// 分带累加必须与整域累加逐位相同，且每个带只写自己那几行——这是「把 fieldline 积分
-// 按磁纬分给多个 rank」唯一依赖的性质：第 (i,j) 列只读同一列的输入，两极与赤道行在两边
-// 都还是 0（折叠留给拼回之后各 rank 自己跑的 complete_integrals）。
+// rhspde layout contract: rhs_nhem is populated only in NH (j>=jlateq) and 0
+// in SH; after gather_pdyn reordering, rhs_glb is populated only on assembly
+// rows (1..jlateq) and 0 elsewhere (jlateq+1..nmlat).
+// Banded accumulation must be bitwise identical to full-domain accumulation,
+// and each band writes only its own rows -- the sole property relied upon when
+// distributing fieldline integrals across ranks by magnetic latitude: column
+// (i,j) reads only inputs from the same column, while poles and the equatorial
+// row remain 0 on both sides (folding is left to complete_integrals run on
+// each rank after reassembly).
 TEST_F(IntegralsTest, BandsReproduceTheFullAccumulationBitForBit) {
   const int nmlat = in_.nmlat;
   const int nmlonp1 = in_.nmlon + 1;
@@ -314,7 +323,7 @@ TEST_F(IntegralsTest, BandsReproduceTheFullAccumulationBitForBit) {
         const bool inside = j >= jb && j <= je;
         for (std::size_t n = 0; n < src.size(); ++n) {
           if (!inside) {
-            // 带外一格都不许碰。
+            // Do not touch any cell outside the band.
             EXPECT_EQ((*src[n])[at], 0.0)
                 << "带外被写：行 " << j << " 列 " << i;
             continue;
@@ -336,10 +345,13 @@ TEST_F(IntegralsTest, BandsReproduceTheFullAccumulationBitForBit) {
   }
 }
 
-// 窗口语义的钉子：np>1 时七个三维场只带「本 rank 的带 + 带外的赤道行」，数组也只有
-// 窗口那么大。这里在单进程里造同一份窗口，断言它算出的那几行与整域那份**逐位相同**，
-// 且带外一格不碰——§6.61 那个「交付表少了一条带」的缺陷在 np1 是全绿的，只有这条能在
-// 秒级抓到（另一条抓手是 tiegcm_test_fortran_reference_np16）。
+// Pin down window semantics: for np>1 the seven 3D fields carry only "this
+// rank's band + out-of-band equatorial row", and the arrays are sized only to
+// the window. Here we build that same window in a single process, assert its
+// computed rows are **bitwise identical** to the full-domain run, and check
+// that no out-of-band cell is touched -- the §6.61 "missing band in delivery
+// table" bug was all green at np1 and only caught in seconds by this test (or
+// tiegcm_test_fortran_reference_np16).
 TEST_F(IntegralsTest, WindowedRowsMatchTheFullDomainBitForBit) {
   in_.current_pg = false;
   const int nmlat = in_.nmlat;
@@ -365,7 +377,7 @@ TEST_F(IntegralsTest, WindowedRowsMatchTheFullDomainBitForBit) {
   tiegcm::DynamoIntegralFields whole = zeroed();
   tiegcm::DynamoFieldlineRawBand(in_, 1, nmlat, &whole);
 
-  // 挑一条赤道落在带外的带（与 np16 的交付同形）。
+  // Pick a band where the equator lies outside (matching the np16 delivery).
   const int jb = jeq + 2;
   const int je = std::min(nmlat, jb + 6);
   tiegcm::MagWindow w;
@@ -432,7 +444,7 @@ TEST_F(IntegralsTest, RhsLayoutIsAssemblyOrder) {
   auto at = [&](const std::vector<double>& v, int i, int j) {
     return v[static_cast<std::size_t>(j - 1) * nmlonp1 + (i - 1)];
   };
-  // nhem 南半球（j<jlateq）为 0，北半球至少有一处非零。
+  // nhem is 0 in SH (j<jlateq) and nonzero somewhere in NH.
   double nhem_north_amax = 0.0;
   for (int j = 1; j < jlateq; ++j)
     for (int i = 1; i <= nmlonp1; ++i) EXPECT_DOUBLE_EQ(at(*rhs, i, j), 0.0);
@@ -440,7 +452,7 @@ TEST_F(IntegralsTest, RhsLayoutIsAssemblyOrder) {
     for (int i = 1; i <= nmlonp1; ++i)
       nhem_north_amax = std::max(nhem_north_amax, std::fabs(at(*rhs, i, j)));
   EXPECT_GT(nhem_north_amax, 0.0);
-  // glb 装配行以外（j>jlateq）为 0，装配行内至少有一处非零。
+  // glb is 0 outside assembly rows (j>jlateq) and nonzero somewhere inside.
   double glb_amax = 0.0;
   for (int j = jlateq + 1; j <= in_.nmlat; ++j)
     for (int i = 1; i <= nmlonp1; ++i) EXPECT_DOUBLE_EQ(at(glb, i, j), 0.0);
@@ -450,7 +462,10 @@ TEST_F(IntegralsTest, RhsLayoutIsAssemblyOrder) {
   EXPECT_GT(glb_amax, 0.0);
 }
 
-// 端到端衔接：积分输出的 zigm* 直接喂给 8i-1 的系数装配，验证 (nmlonp1 × nmlat)// 行主序布局在两检查点间一致（否则装配会因尺寸/索引不符而失败或产出非有限值）。
+// End-to-end handoff: feed zigm* from integrals directly into 8i-1 coefficient
+// assembly, verifying that the (nmlonp1 x nmlat) row-major layout matches across
+// both checkpoints (otherwise assembly fails on size/index mismatch or produces
+// non-finite values).
 TEST_F(IntegralsTest, OutputFeedsCoefficientAssembly) {
   in_.current_pg = false;
   auto res = tiegcm::DynamoFieldlineIntegrals(in_);
@@ -466,7 +481,8 @@ TEST_F(IntegralsTest, OutputFeedsCoefficientAssembly) {
   ci.zigm22_glb = c.zigm22;
   ci.zigmc_glb = c.zigmc;
   ci.zigm2_glb = c.zigm2;
-  // rhs 由 8i-4 rhspde 提供（装配网格序），phihm 由 8a-8g 高纬电位提供，此处制造。
+  // rhs comes from 8i-4 rhspde (assembly grid order); phihm comes from 8a-8g
+  // high-latitude potential, synthesized here.
   tiegcm::DynamoRhsInput ri;
   ri.nmlat = in_.nmlat;
   ri.nmlon = in_.nmlon;

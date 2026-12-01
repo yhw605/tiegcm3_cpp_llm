@@ -77,7 +77,7 @@ TEST(DynamoCoupling, VerticalFieldUsesThePackedModelLevel) {
     }
   }
   const std::vector<double> ones = Repeat(5, 1.0);
-  // 矩形取整个目的网格：np=1 那条路径的输出布局与全局布局相同。
+  // Rectangle covers the entire destination grid: the output layout of the np=1 path matches the global layout.
   const tiegcm::DynamoRect full_rect{1, map.out_nlon, 1, map.out_nlat};
   auto electric =
       tiegcm::GeographicElectricField(map, full_rect, phim, ones, ones);
@@ -91,9 +91,9 @@ TEST(DynamoCoupling, VerticalFieldUsesThePackedModelLevel) {
   }
 }
 
-// 目的侧按矩形切开那条路由（20 号 §6.73）必须与 np=1 走的「整球 + 抽层」逐点一致：
-// 单进程里 LocalComm 报 size=1，生产分支只会走整球那条，所以这里把两条路都手动走一遍
-// 对着比。矩形路由与整场路由算的是同一批目的点，权重只依赖该点坐标与源网格。
+// The destination-side rectangular-slice route (doc 20 §6.73) must match the "full-globe + extract-levels" path
+// used by np=1 pointwise: in a single process LocalComm reports size=1 so production takes the full-globe path;
+// here we run both paths manually and compare. Both compute the same destination points, and weights depend only on point coordinates and source grid.
 TEST(DynamoCoupling, TheRectRouteMatchesTheFullDomainRoute) {
   const tiegcm::DynamoRegrid map = IdentityMap();
   const int nmlon = map.nmlon;

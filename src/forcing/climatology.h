@@ -12,12 +12,12 @@
 
 namespace tiegcm {
 
-// saber_tidi.F 的 read_saber / interp_saber。
+// read_saber / interp_saber from saber_tidi.F.
 //
-// 文件在模式经纬网格上。年分数 yfrac = year + (day-1 + hour/24) / ndays，
-// ndays 在 year%4==0 时为 366，否则 365（文件里的写法，不是公历）。
-// 只保留包住 [start, stop] 的那一段。插值用 finterp1：分子分母都是
-// (frac1-frac0)，所以结果恒为右端样本，不是线性插值。
+// Files are on the model lon/lat grid. Fractional year yfrac = year + (day-1 + hour/24) / ndays,
+// where ndays is 366 if year%4==0 else 365 (matches the file convention, not Gregorian).
+// Only the segment bracketing [start, stop] is retained. Interpolation uses finterp1: both
+// numerator and denominator use (frac1-frac0), so the result is always the right-hand sample, not linear interpolation.
 struct SaberSeries {
   int nlon = 0;
   int nlat = 0;
@@ -29,13 +29,13 @@ struct SaberSeries {
       const std::filesystem::path& path, int expect_nlon, int expect_nlat,
       int year, ModelTime start, ModelTime stop);
 
-  // 放到模式经度轴（含周期点）。未使用的风分量为 0。
+  // Placed onto the model longitude axis (including periodic point). Unused wind components are 0.
   [[nodiscard]] std::expected<GswmModelField, std::string> At(
       int year, ModelTime time) const;
 };
 
-// read_tidi / interp_tidi。U、V 的单位以 m/s 开头时乘 100 换成 cm/s。
-// U 里的缺测只警告（Fortran 把 shutdown 注释掉了）；V 的缺测拒绝。
+// read_tidi / interp_tidi. U and V with units starting with m/s are multiplied by 100 to convert to cm/s.
+// Missing values in U only emit a warning (Fortran commented out shutdown); missing values in V are rejected.
 struct TidiSeries {
   int nlon = 0;
   int nlat = 0;
@@ -51,7 +51,7 @@ struct TidiSeries {
       int year, ModelTime time) const;
 };
 
-// 把一份扰动加上下边界。SABER 的风、TIDI 的温度和位势是 0，加上去不改变背景。
+// Add a perturbation to the lower boundary. SABER winds and TIDI temperature/geopotential are 0, leaving the background unchanged.
 [[nodiscard]] std::expected<void, std::string> AddLowerBoundary(
     const GswmModelField& field, LowerBoundary* boundary);
 

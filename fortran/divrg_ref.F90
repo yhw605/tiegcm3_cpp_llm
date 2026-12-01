@@ -1,19 +1,19 @@
-! divrg.F 的自足参考拷贝，用于对拍 C++ 的 dynamics::Divergence（WP2c）。
+! Self-contained reference copy of divrg.F for cross-checking C++ dynamics::Divergence (WP2c).
 !
-! 与 tiegcm/src/divrg.F 的差别只有两处，算法逐行照抄：
-!   1. 去掉 cons_module / params_module 依赖：nlonp4 与 dlamda_2div3、
-!      dlamda_1div12、dphi_2div3、dphi_1div12、racs 全部经 bind(C) 从 C++ 注入。
-!      racs 只用到 lat 那一个值，所以传的是标量而不是整张表。
-!   2. un、vc、w 换成 assumed-size 的列主序一维数组，槽位算式见下。原版是
-!      (lev0:lev1, lon0-2:lon1+2) 与 (lev0:lev1, lon0-2:lon1+2, lat0-2:lat1+2)
-!      的假定形状数组，bind(C) 不允许假定形状，所以手工展开下标。
-!      被注释掉的 addfld / mp_periodic_f2d 调用原样不搬。
+! Differs from tiegcm/src/divrg.F in only two places, with the algorithm copied line by line:
+!   1. Removed cons_module / params_module dependencies: nlonp4 and dlamda_2div3,
+!      dlamda_1div12, dphi_2div3, dphi_1div12, racs are all injected from C++ via bind(C).
+!      Only the single value at lat is used for racs, so a scalar is passed instead of the full table.
+!   2. un, vc, w are changed to assumed-size column-major 1D arrays; slot formulas are below.
+!      The original used assumed-shape arrays (lev0:lev1, lon0-2:lon1+2) and
+!      (lev0:lev1, lon0-2:lon1+2, lat0-2:lat1+2), which bind(C) forbids, so indexing is
+!      expanded manually. Commented-out addfld / mp_periodic_f2d calls are omitted as-is.
 !
-! 槽位（层最快，与 C++ Field 的固定时间层切片一致）：
+! Slot indexing (level-fastest, matching fixed-time-level slices of C++ Field):
 !   un / vc:  (k-lev0+1) + nlev*(i-lon0+2) + nlev*nlontot*(j-lat0+2)
 !   w:        (k-lev0+1) + nlev*(i-lon0)
 !
-! tiegcm/src 下的原版零改动。
+! The original under tiegcm/src is completely untouched.
 
 subroutine divrg_ref(un, vc, w, lon0, lon1, lev0, lev1, lat0, lat, nlonp4, &
      nlontot, dlamda_2div3, dlamda_1div12, dphi_2div3, dphi_1div12, racs) &

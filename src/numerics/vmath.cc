@@ -73,8 +73,10 @@ void Cos4(const double x[4], double y[4]) {
 #pragma GCC target("avx512f,avx2,fma")
 void ExpNeg8(const double x[8], double y[8]) {
   const __m512d vx = _mm512_loadu_pd(x);
-  // 防止 |x|>709 触发 libmvec 标量慢路径及次正规数微码惩罚；x>=690 时
-  // exp(-x)<=2.7e-300，乘光吸收截面后比双精度下限还小，直接置 0。
+  // Prevent |x| > 709 from triggering the libmvec scalar slow path and subnormal
+  // microcode penalties; for x >= 690, exp(-x) <= 2.7e-300, which underflows
+  // double precision once multiplied by the photoabsorption cross section, so
+  // set directly to 0.
   const __mmask8 active =
       _mm512_cmp_pd_mask(vx, _mm512_set1_pd(690.0), _CMP_LT_OQ);
   const __m512d clamped = _mm512_mask_mov_pd(_mm512_setzero_pd(), active, vx);

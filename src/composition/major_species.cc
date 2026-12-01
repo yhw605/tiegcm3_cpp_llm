@@ -19,22 +19,23 @@
 namespace tiegcm {
 namespace {
 
-// comp.F:95 的 small。注意它与 minor.F:82 的那个是 1e-12——两个文件各自写死自己
-// 的那个下限，差三个数量级，不要「统一」。
+// small from comp.F:95. Note that minor.F:82 uses 1e-12—the two files hardcode
+// floors differing by three orders of magnitude; do not "unify" them.
 constexpr double kSmall = 1.0e-9;
-// comp.F:90 的热扩散系数（氦那一行专用）。
+// Thermal diffusion coefficient from comp.F:90 (for the helium row only).
 constexpr double kThdiffalpha = -0.38;
 
-// Fortran 的 io2/io1/ihe = 1/2/3（comp.F:51）。
+// Fortran io2/io1/ihe = 1/2/3 (comp.F:51).
 constexpr int kO2 = 1;
 constexpr int kO1 = 2;
 constexpr int kHe = 3;
 
-// comp 的子阶段计时。口径与 dynamics_step 的 [dyn] 那一套一致：只在
-// TIEGCM_PHASE_TIMING=1 时读时钟，进程退出时每个 rank 打两行「每次调用的均值」
-// （一物理步 = 一次调用）。关掉时每个边界只剩一次可预测的分支，不读 clock、不写
-// stderr——这一层以前是靠临时探针量的，留着它是因为 comp 的内部形状（3×3 求逆、
-// 块三对角扫描、 strided 的 gama）只有分段才看得清。
+// Sub-phase timing for comp. Matches the [dyn] probes in dynamics_step: reads
+// the clock only when TIEGCM_PHASE_TIMING=1 and prints two per-call-average lines
+// per rank on process exit (one physics step = one call). When off, each boundary
+// reduces to a predictable branch without reading the clock or writing stderr—kept
+// because comp's internal profile (3x3 inversion, block-tridiagonal sweep, strided
+// gama) is only visible when broken into segments.
 struct CompProbe {
   ~CompProbe() {
     if (calls == 0 || !on) {
@@ -60,9 +61,10 @@ struct CompProbe {
   }();
   double setup = 0, advect = 0, dfactor = 0, diff_fac = 0, init = 0, height = 0,
          back = 0, heclamp = 0, filters = 0;
-  // 主高度循环的分段：0=ep/alpha_at、1=涡流与公共项、3=块装配 pk/qk/rk、4=fk、
-  // 5=两条边界、6=块系数拷贝（keep_blocks）、7=qk-=pk*gama、8=wkm1 求逆、
-  // 9=wkv1/gama/zz。2 号槽空着（原先的 mol 段已折进 3）。
+  // Segments of the main height loop: 0=ep/alpha_at, 1=eddy & common terms,
+  // 3=block assembly pk/qk/rk, 4=fk, 5=two boundaries, 6=block copy (keep_blocks),
+  // 7=qk-=pk*gama, 8=wkm1 inversion, 9=wkv1/gama/zz. Slot 2 is unused (the old
+  // mol segment was folded into 3).
   double seg[10] = {};
   int calls = 0;
 } g_comp_probe;
@@ -84,11 +86,11 @@ void CompMark(double* acc, CompClock::time_point* mark) {
 
 }  // namespace
 
-// enforce_n2 的列内核（comp.F:990-1015）：首个 n2<0.01 的 ktop 之上按
-// exp(n2top+dn2dz*(z-zmtop))/xnmbar*rmass^{-1} 外推，就地改写 n2。
-// n2 是钳位后的列内值；xnmbar/zpmid 与 n2 同下标（0-based，即 k-lev0）；
-// dz 是对数层距。ktop==lev0 时 Fortran 会读到 lev0-1（下界之外），这里按
-// 未触发处理（物理上底界 N2~0.8 不可能触发）。
+// Column kernel for enforce_n2 (comp.F:990-1015): above the first ktop where
+// n2<0.01, extrapolate in place via exp(n2top+dn2dz*(z-zmtop))/xnmbar*rmass^{-1}.
+// n2 is the clamped column; xnmbar/zpmid use the same 0-based index (k-lev0) as n2;
+// dz is log-pressure spacing. If ktop==lev0, Fortran would read lev0-1 (out of bounds);
+// treated as not triggered here (physically N2~0.8 at the lower boundary cannot trigger).
 void EnforceN2Column(std::span<double> n2, std::span<const double> xnmbar,
                      std::span<const double> zpmid, double dz, double rinv,
                      int lev0, int lev1) {
@@ -211,8 +213,9 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
   const int count = nlev * nlon;
   const double dz = constants.Dz();
 
-  // comp.F:347-350。右端 fk 只在这一段经度上「完成」（下面那条 550-557 的循环），
-  // 周期列留着 -fs 的那个半成品；时间平滑与钳位则走 lon0:lon1 全程。
+  // comp.F:347-350. RHS fk is finalized only over this longitude slice (the loop
+  // at lines 550-557 below); periodic columns retain the partial -fs value, while
+  // time smoothing and clamping run over the full lon0:lon1 range.
   int lonbeg = lon0;
   int lonend = lon1;
   if (lon0 == 1) lonbeg = 3;
@@ -220,7 +223,7 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
 
   CompClock::time_point tmark;
   CompRestart(&tmark);
-  // ---- 复用 scratch 里的工作数组（零每步分配）----
+  // ---- Reuse scratch work arrays (zero per-step allocations) ----
   Field<3>& diff_fac = scratch->diff_fac;
   std::vector<double>& flx_he = scratch->flx_he;
   std::fill(flx_he.begin(), flx_he.end(), 0.0);
@@ -254,8 +257,8 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
   std::vector<double>& henm_smooth = scratch->henm_smooth;
   (void)count;
 
-  // 4 列批处理块三对角局部工作区（总计 ~22 KB，常驻 L1 缓存）：
-  // gama_loc(kk, r, c, b) 尺寸 nlev*36，zz_loc(kk, r, b) 尺寸 nlev*12。
+  // 4-column batched block-tridiagonal local workspace (~22 KB total, resident in L1 cache):
+  // gama_loc(kk, r, c, b) of size nlev*36, zz_loc(kk, r, b) of size nlev*12.
   static thread_local std::vector<double> gama_loc;
   static thread_local std::vector<double> zz_loc;
   gama_loc.resize(static_cast<std::size_t>(nlev) * 36);
@@ -285,10 +288,12 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
         flx_he[static_cast<std::size_t>(i - lon0)] = flx_he_field(i, lat);
       }
     }
-    // ---- 平流与 n-1 层的四阶平滑（comp.F:135-144）----
-    // Fortran 在主纬度循环**之前**把所有纬度的这三份都算好存进全球形状的数组，
-    // 但 advec 与 smooth 都只读本纬度带（±2 晕区）的输入、只写本纬度，主循环里也
-    // 只按同一个 lat 读回来 ⇒ 挪进循环里数值逐位相同，省掉六份全球形状。
+    // ---- Advection and 4th-order smoothing of n-1 level (comp.F:135-144) ----
+    // Fortran precomputes all three for every latitude into global-shaped arrays
+    // **before** the main latitude loop, but both advec and smooth read only the
+    // current latitude band (±2 halo) and write only this latitude, and the main
+    // loop reads back at the same lat => moving them inside the loop is bitwise
+    // identical and eliminates six global-shaped buffers.
     HorizontalAdvection(constants, *state, state->o2, itp, lev0, lev1, lon0,
                         lon1, lon_max, lat, o2_advec.data());
     HorizontalAdvection(constants, *state, state->o1, itp, lev0, lev1, lon0,
@@ -304,7 +309,7 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
 
     CompMark(&g_comp_probe.advect, &tmark);
     CompRestart(&tmark);
-    // ---- dfactor（comp.F:158-160）：同纬度常量，直接提成标量 ----
+    // ---- dfactor (comp.F:158-160): constant across a latitude, hoisted to scalar ----
     const double rlat = grid.Glat(lat) * constants.Dtr();
     const double df_lat =
         (std::abs(rlat) - constants.Pi() / 4.5 >= 0.0)
@@ -316,7 +321,7 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
 
     CompMark(&g_comp_probe.dfactor, &tmark);
     CompRestart(&tmark);
-    // ---- diff_fac：三个界面的氦与 o2/o/n2 互扩散修正（comp.F:167-181）----
+    // ---- diff_fac: mutual-diffusion correction for He and O2/O/N2 at 3 interfaces (comp.F:167-181) ----
     for (int i = lon0; i <= lon1; ++i) {
       const double* __restrict__ p_tn =
           state->tn.ColumnK(lev0, lev1, i, lat, itp).data();
@@ -355,10 +360,11 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
     CompMark(&g_comp_probe.diff_fac, &tmark);
     CompRestart(&tmark);
 
-    // ---- 4 列批处理垂直块三对角求解（init + height + back 合一）----
-    // 每列 i 之间完全无横向耦合，且 state/diff_fac/fs/advec/smooth/hd/upd 全以
-    // k 为步长 1 的最内轴；按 4 列一批把 ep/ak/pk/qk/rk/fk/wkm1/gama/zz 锁在
-    // ~22 KB 的 L1 缓存里并 4 路 AVX2 向量化，彻底消灭跨经度 gather 与 L1 抖动。
+    // ---- 4-column batched vertical block-tridiagonal solve (init + height + back fused) ----
+    // Columns i have no lateral coupling, and state/diff_fac/fs/advec/smooth/hd/upd
+    // all have k as the unit-stride innermost axis. Batching 4 columns at a time keeps
+    // ep/ak/pk/qk/rk/fk/wkm1/gama/zz pinned in ~22 KB of L1 cache with 4-way AVX2
+    // vectorization, eliminating cross-longitude gathers and L1 thrashing.
     for (int i0 = lon0; i0 <= lon1; i0 += 4) {
       const int nb = std::min(4, lon1 - i0 + 1);
       int ii[4];
@@ -421,7 +427,7 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
         updh_p[b] = scratch->he_upd.ColumnK(lev0, lev1, i, lat).data();
       }
 
-      // ---- 下边界播种（k = 1/2 层：ep_prev, ak_prev, w4_prev, gama[0], zz[0]）----
+      // ---- Lower-boundary seeding (k = 1/2 level: ep_prev, ak_prev, w4_prev, gama[0], zz[0]) ----
       double ep_prev[3][4];
       double ak_prev[3][3][4];
       double w4_prev[4];
@@ -492,7 +498,7 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
       double alpha22_b[4] = {}, alpha23_b[4] = {}, alpha32_b[4] = {},
              alpha33_b[4] = {}, flx00_b[4] = {};
 
-      // ---- 主高度扫描（forward elimination）----
+      // ---- Main height sweep (forward elimination) ----
       for (int kk = 0; kk < nlev - 1; ++kk) {
         const int k = lev0 + kk;
         const bool top = (kk == nlev - 2);
@@ -778,7 +784,7 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
         }
       }
 
-      // ---- 紧接着回代（gama_loc/zz_loc 仍在 L1 缓存）----
+      // ---- Immediate back-substitution (gama_loc/zz_loc still hot in L1) ----
       double u_next[3][4] = {};
       double u_top_m1[3][4] = {};
       for (int kk = nlev - 2; kk >= 0; --kk) {
@@ -814,7 +820,7 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
           }
         }
       }
-      // 上边界闭合（ep_prev 即最后一层 kk = nlev - 2 的 kp 值）。
+      // Upper-boundary closure (ep_prev holds the last layer kk = nlev - 2 kp values).
       for (int b = 0; b < nb; ++b) {
         const double r0 =
             (1.0 + 0.5 * ep_prev[0][b] * dz) / (1.0 - 0.5 * ep_prev[0][b] * dz);
@@ -835,9 +841,10 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
   }
 
   CompRestart(&tmark);
-  // ---- 步末把氦钳回背景值（comp.F:923-926）----
-  // 只在 calc_helium=0。Fortran 这两句是整数组操作，连晕区与顶层一起写。
-  // 开着时 he_upd 是解出来的那一份，滤波和时间平滑接着用它。
+  // ---- Clamp helium back to background at end of step (comp.F:923-926) ----
+  // Only when calc_helium=0. In Fortran these two statements are whole-array
+  // assignments, writing halos and the top level together. When enabled, he_upd
+  // holds the solved field and goes on to filtering and time smoothing.
   if (!env.calc_helium) {
     for (int j = lat0 - 2; j <= lat1 + 2; ++j) {
       for (int i = lon0 - 2; i <= lon1 + 2; ++i) {
@@ -851,8 +858,8 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
   }
 
   CompMark(&g_comp_probe.heclamp, &tmark);
-  // ---- 滤波（comp.F:928-933 的三次 filter_o2o）----
-  // ringfilter 收到的阶数是 1（comp.F:1132），不是 dt/duv/minor 那个 3。
+  // ---- Filtering (three filter_o2o calls at comp.F:928-933) ----
+  // ringfilter takes order 1 here (comp.F:1132), not 3 as in dt/duv/minor.
   FilterUpdated(lon_max, &scratch->o2_upd, lev0, lev1, lon0, lon1, lat0, lat1,
                 env.filter, 1, RingFilterKind::kLinear);
   FilterUpdated(lon_max, &scratch->o1_upd, lev0, lev1, lon0, lon1, lat0, lat1,
@@ -873,8 +880,9 @@ void AdvanceMajorSpecies(const MajorSpeciesEnvironment& env,
     }
   }
 
-  // 把滤波之后的三份 upd 交回国家数组，然后按 Fortran 的次序走时间平滑
-  //（comp.F:936-959）与非负/归一（967-1047）。
+  // Copy the three filtered upd fields back into the state arrays, then run
+  // time smoothing (comp.F:936-959) and positivity/normalization (967-1047)
+  // in Fortran order.
   std::vector<double>& n2col = scratch->n2col;
   std::vector<double>& xncol = scratch->xncol;
   const std::vector<double>& zpcol = scratch->zpcol;

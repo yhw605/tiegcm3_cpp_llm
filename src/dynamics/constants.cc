@@ -5,9 +5,11 @@
 namespace tiegcm {
 namespace {
 
-// cons.F:331-361 的同一条 if 链：分辨率同时决定 default_step、nlat_filter 与
-// chunk_array。三者必须同源，否则极区滤波的圈数会和 shapiro 的步长归一对不上。
-// nlat=288 那一支取的是 cons.F 里未注释掉的 34 项表（40 项那份是注释掉的旧值）。
+// Same if-chain as cons.F:331-361: resolution simultaneously determines
+// default_step, nlat_filter, and chunk_array. All three must share one source
+// or polar-filter ring counts and Shapiro step normalization will mismatch.
+// The nlat=288 branch uses the uncommented 34-entry table in cons.F (the
+// 40-entry version is commented out).
 struct FilterTable {
   int default_step;
   std::vector<int> chunks;
@@ -59,7 +61,7 @@ DerivedConstants::DerivedConstants(const Grid& grid, int step_seconds,
 
   const double expdz = std::exp(-dz_);
   expz_.assign(static_cast<std::size_t>(grid.Nlevp1()), 0.0);
-  // [k][m]：k=1..nlev+1（0-based k-1），m=1..366（0-based (m-1)*nlevp1）。
+  // [k][m]: k=1..nlev+1 (0-based k-1), m=1..366 (0-based (m-1)*nlevp1).
   dift_.assign(static_cast<std::size_t>(grid.Nlevp1()) *
                    static_cast<std::size_t>(kEddyDays),
                0.0);
@@ -70,7 +72,7 @@ DerivedConstants::DerivedConstants(const Grid& grid, int step_seconds,
   };
   constexpr double kPrandtl = 1.0;  // cons.F:44
   if (eddy_dif > 0) {
-    // cons.F:188-235：半年振荡的 9 系数傅里叶（k=1），逐层乘 expdz。
+    // cons.F:188-235: 9-coefficient semiannual Fourier series (k=1), scaled by expdz per level.
     constexpr double kCoeff[9] = {4.06e-06,  -8.77e-07, -2.28e-06,
                                   1.77e-06,  2.15e-06,  -3.05e-07,
                                   -2.66e-07, 4.08e-07,  1.59e-07};
@@ -90,7 +92,7 @@ DerivedConstants::DerivedConstants(const Grid& grid, int step_seconds,
       }
     }
   } else {
-    // cons.F:243-254：常数廓线逐天复制（与原来逐元相同，逐位一致）。
+    // cons.F:243-254: constant profile replicated across days (identical per-element to original, bit-for-bit).
     const double zmid = grid.Zpint(1) + 0.5 * dz_;
     expz_[0] = std::exp(-zmid);
     for (int m = 1; m <= kEddyDays; ++m) {
@@ -110,7 +112,7 @@ DerivedConstants::DerivedConstants(const Grid& grid, int step_seconds,
         expz_[static_cast<std::size_t>(nlev_ - 1)] * expdz;
   }
 
-  // 下标 j+1，使 j = -1 落在 0。
+  // Indexed by j+1 so j = -1 maps to 0.
   cs_.assign(static_cast<std::size_t>(nlat + 4), 0.0);
   racs_.assign(static_cast<std::size_t>(nlat), 0.0);
   cor_.assign(static_cast<std::size_t>(nlat), 0.0);
@@ -158,7 +160,7 @@ double DerivedConstants::Xmue(int k, int day) const {
 }
 
 double DerivedConstants::Dift(int k, int day) const {
-  // Fortran iday 恒在 1..366；钳一下防越界（正常跑走不到）。
+  // Fortran iday is always in 1..366; clamp to prevent out-of-bounds access (unreachable in normal runs).
   const int m = day < 1 ? 1 : (day > kEddyDays ? kEddyDays : day);
   return dift_[(static_cast<std::size_t>(m - 1) *
                 static_cast<std::size_t>(nlev_ + 1)) +

@@ -19,8 +19,8 @@ std::vector<double> PackHidraSlab(const State& state, int itp, const Grid& grid,
                                   const Domain& domain) {
   const int lev0 = 1;
   const int lev1 = grid.Nlevp1();
-  // 只打 interior（ReadLon0/1 去掉两端各 2 列晕区，与 Fortran 的
-  // f3d_glb(:,3:nlon+2,:) strip 同口径）；纬度本就没有晕区。
+  // Pack interior only (ReadLon0/1 strips 2 halo columns on each end, matching
+  // Fortran's f3d_glb(:,3:nlon+2,:) strip); latitude has no halos.
   const int lon0 = domain.ReadLon0();
   const int lon1 = domain.ReadLon1(grid.Nlonp4());
   const int lat0 = domain.Lat0();
@@ -30,7 +30,7 @@ std::vector<double> PackHidraSlab(const State& state, int itp, const Grid& grid,
                             static_cast<std::size_t>(lat1 - lat0 + 1);
   std::vector<double> out;
   out.reserve(ncell * kHidraNFields);
-  // ilist = (tn, un, vn, he, o2, o1, no, w, z)，与 Fortran 同序。
+  // ilist = (tn, un, vn, he, o2, o1, no, w, z), same order as Fortran.
   const Field<4>* fields[kHidraNFields] = {&state.tn, &state.un,    &state.vn,
                                            &state.he, &state.o2,    &state.o1,
                                            &state.no, &state.omega, &state.z};
@@ -99,19 +99,22 @@ std::expected<void, std::string> ExportHidra(MPI_Comm comm, int peer_rank,
                                              int itp, const Grid& grid,
                                              const Domain& domain,
                                              int ntask_lon, int ntask_lat) {
-  // 注意：gather 必须全员参加（ModelComm 上），不能按 comm 有无提前返回——
-  // 非 cpl 成员的 comm 是 NULL，但它们仍要交出自己的片；只有 send 限 0 号。
-  // 调用方已保证全员同进同出（hidra_live 门 + peer<0 跳过，ranks 经广播一致）。
+  // Note: gather is collective over ModelComm and must not return early based
+  // on whether comm is valid -- non-cpl members have comm == NULL yet still
+  // contribute their slabs; only the send is restricted to rank 0. Callers
+  // guarantee collective entry (hidra_live gate + peer<0 skip, synchronized
+  // across ranks via broadcast).
   if (peer_rank < 0) {
     return {};
   }
-  // 本 rank 内片（itp 层，Fortran prep_export_hidra 同）。
+  // Local interior slab (itp level, matching Fortran prep_export_hidra).
   const std::vector<double> slab = PackHidraSlab(state, itp, grid, domain);
   int rank = 0;
   int size = 1;
   MPI_Comm_rank(ModelComm(), &rank);
   MPI_Comm_size(ModelComm(), &size);
-  // 先收每 rank 的片长（分解可不对称，均分 + 余数时各片不等长）。
+  // Gather each rank's slab size first (decomposition can be asymmetric when
+  // splitting with remainder).
   int local = static_cast<int>(slab.size());
   std::vector<int> counts(static_cast<std::size_t>(size), 0);
   MPI_Gather(&local, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, ModelComm());
@@ -129,9 +132,10 @@ std::expected<void, std::string> ExportHidra(MPI_Comm comm, int peer_rank,
   if (rank != 0) {
     return {};
   }
-  // rank 0 按 (rank_lon, rank_lat) 把各片拼回 (nlevp1,nlon,nlat,9)。
-  // 每片是 [v][j][i][k]，k 最内；目标 hidra_out(k,i,j,v)，k 最外。
-  // 为简单起见：重建每 rank 的域，用 Domain::Create 逐个拼。
+  // Rank 0 reassembles slabs into (nlevp1,nlon,nlat,9) by (rank_lon, rank_lat).
+  // Each slab is [v][j][i][k] with k innermost; target hidra_out(k,i,j,v) has
+  // k outermost. For simplicity, reconstruct each rank's domain via
+  // Domain::Create.
   const int nlevp1 = grid.Nlevp1();
   const int nlon = grid.Nlon();
   const int nlat = grid.Nlat();
@@ -146,7 +150,8 @@ std::expected<void, std::string> ExportHidra(MPI_Comm comm, int peer_rank,
     if (!remote) {
       return std::unexpected("HIDRA 拼回：域创建失败");
     }
-    // 与 PackHidraSlab 同口径：只拼 interior（ReadLon0/1），晕区不进 hidra_out。
+    // Match PackHidraSlab: copy interior only (ReadLon0/1); halos do not enter
+    // hidra_out.
     const int rlon0 = remote->ReadLon0();
     const int rlon1 = remote->ReadLon1(grid.Nlonp4());
     const int rlat0 = remote->Lat0();
@@ -168,7 +173,7 @@ std::expected<void, std::string> ExportHidra(MPI_Comm comm, int peer_rank,
                                       static_cast<std::size_t>(j - 1)) *
                                          nlon +
                                      // hidra 0-based lon = model 1-based i - 3
-                                     //（Fortran 的 3:nlon+2 strip）。
+                                     // (Fortran's 3:nlon+2 strip).
                                      static_cast<std::size_t>(i - 3)) *
                                         nlevp1 +
                                     static_cast<std::size_t>(k - 1);
@@ -179,7 +184,8 @@ std::expected<void, std::string> ExportHidra(MPI_Comm comm, int peer_rank,
     }
     offset += static_cast<std::size_t>(counts[static_cast<std::size_t>(r)]);
   }
-  // TN 质检（prep_export_hidra 的 <1e-5/NaN 告警；C++ 侧只计数，不打印每格）。
+  // TN sanity check (prep_export_hidra <1e-5/NaN warning; C++ counts without
+  // printing per cell).
   std::size_t bad_tn = 0;
   for (int j = 0; j < nlat; ++j) {
     for (int i = 0; i < nlon; ++i) {

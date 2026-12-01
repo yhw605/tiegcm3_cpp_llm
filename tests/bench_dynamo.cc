@@ -1,7 +1,8 @@
-// 发电机链的任意进程数基准：只跑 OpenDynamo 一次 + SolveDynamo 重复若干次，
-// 状态固定，量的是「收集→重网格→求解→写回」的稳态。进 SolveDynamo 前补齐
-// elden 与 lamdas（生产里它们在同一步更早的位置跑），否则电导率不完整、矩阵奇异。
-// 故意不登记成 ctest：计时随机器负载漂移。
+// Arbitrary-process-count benchmark for the dynamo chain: runs OpenDynamo once + SolveDynamo
+// repeatedly with fixed state, measuring steady-state "gather -> regrid -> solve -> write back".
+// Before entering SolveDynamo, completes elden and lamdas (which in production run earlier in the
+// same step); otherwise conductivities are incomplete and the matrix is singular.
+// Intentionally not registered as a ctest: timings drift with machine load.
 //   mpirun -np 16 ./cpp/build-o2/tests/tiegcm_bench_dynamo \
 //     runs/oneday/tiegcm_1day_dynamo24h.json
 #include <mpi.h>
@@ -93,8 +94,9 @@ int main(int argc, char** argv) {
   const double seconds = input.source.start.hour * 3600.0 +
                          input.source.start.minute * 60.0 +
                          input.source.start.second;
-  // 生产里 elden/lamdas 在温度步之后：qtef/qrj/qinite 要有值，否则电子密度与
-  // 电导率不成形、发电机矩阵奇异。这里先跑一次中性温度步把工作区填上。
+  // In production, elden/lamdas follow the temperature step: qtef/qrj/qinite must be populated,
+  // otherwise electron density and conductivities are unformed and the dynamo matrix is singular.
+  // Run one neutral temperature step first to populate the workspace.
   auto advanced = tiegcm::AdvanceNeutralTemperature(
       constants, input.grid, *domain, ntask_lon, ntask_lat,
       input.calendar.start_year, input.source.start.day, seconds,

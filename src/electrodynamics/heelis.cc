@@ -10,14 +10,14 @@ namespace tiegcm {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kDtr = kPi / 180.0;  // 度转弧度
-constexpr double kH2deg = 15.0;       // 小时转度
+constexpr double kDtr = kPi / 180.0;  // degrees to radians
+constexpr double kH2deg = 15.0;       // hours to degrees
 
-// Fortran 的 amod：截断取模，符号随被除数。等价于 std::fmod。
+// Fortran amod: truncated remainder taking the dividend's sign, equivalent to std::fmod.
 [[nodiscard]] double Amod(double x, double y) { return std::fmod(x, y); }
 
-// flwv32：一个磁纬圈上的 heelis 电位。ihem 为 0（南）或 1（北）。
-// dlon、poten 长度均为 nmlon。
+// flwv32: Heelis potential along one magnetic latitude circle. ihem is 0 (south) or 1 (north).
+// dlon and poten both have length nmlon.
 void Flwv32(const HeelisParams& p, int ihem, double dlat,
             std::span<const double> dlon, std::span<double> poten) {
   const std::size_t nmlon = poten.size();
@@ -34,8 +34,8 @@ void Flwv32(const HeelisParams& p, int ihem, double dlat,
   const double phnmmx = phdpmx;
   const double phdmmx = phnpmx;
 
-  // psi(1..8)：昏侧、晨侧电位交替展开。
-  std::array<double, 9> psi{};  // 用 1..8
+  // psi(1..8): alternating dusk and dawn potentials.
+  std::array<double, 9> psi{};  // indices 1..8 used
   psi[1] = p.psie[ihem];
   psi[3] = p.psim[ihem];
   psi[2] = psi[1];
@@ -50,7 +50,7 @@ void Flwv32(const HeelisParams& p, int ihem, double dlat,
   std::vector<double> colat(nmlon);
   std::vector<double> alonrc(nmlon);
   std::vector<double> alonrcrot(nmlon);
-  std::vector<std::array<double, 9>> phi(nmlon);  // 用 1..8
+  std::vector<std::array<double, 9>> phi(nmlon);  // indices 1..8 used
 
   for (std::size_t idx = 0; idx < nmlon; ++idx) {
     const double sinlon = std::sin(dlon[idx] + aslonc);
@@ -83,7 +83,7 @@ void Flwv32(const HeelisParams& p, int ihem, double dlat,
     ph[3] = ph[7] - 2.0 * kPi;
     ph[8] = ph[4] + 2.0 * kPi;
 
-    // 环电流旋转 phirc = 0。
+    // Ring-current rotation phirc = 0.
     const double phirc = 0.0;
     alonrc[idx] = Amod(alon + phirc + 5.0 * kPi, 2.0 * kPi) - kPi;
     alonrcrot[idx] = Amod(alon + phirc + 6.0 * kPi, 2.0 * kPi) - kPi;
@@ -178,7 +178,7 @@ HeelisParams AuroraConsHeelis(double ctpoten, double byimf, bool heelis) {
   p.rr1[0] = -2.6;
   p.rr1[1] = -2.6;
 
-  // 把 phin 的移位从 heelis.F 移到这里（与 aurora_cons 相同）。
+  // Shift of phin moved here from heelis.F (matching aurora_cons).
   if (p.phin[0] < p.phid[0]) p.phin[0] += 2.0 * kPi;
   if (p.phin[1] < p.phid[1]) p.phin[1] += 2.0 * kPi;
 
@@ -212,7 +212,7 @@ void HeelisPotential(const HeelisParams& params, std::span<const double> ylatm,
         row[i] = 0.0;
       }
     }
-    // 经度周期点。
+    // Periodic longitude point.
     row[nmlon] = row[0];
   }
 }

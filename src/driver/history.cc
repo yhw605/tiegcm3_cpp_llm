@@ -50,11 +50,11 @@ WriteDecision HistoryDue(const int istep, const ModelTime time,
     }
     return out;
   }
-  // wrfhist 的逐窗查找：第一组命中的窗就是当前序列（落在空隙里就没有）。
+  // Per-window lookup from wrfhist: the first matching window is the active series (none if in a gap).
   const auto find_series = [&](const std::vector<HistoryWindow>& series) {
     for (std::size_t i = 0; i < series.size(); ++i) {
       if (series[i].interval.Seconds() <= 0) {
-        continue;  // interval 为 0 的窗是关闭的。
+        continue;  // A window with interval == 0 is disabled.
       }
       const std::int64_t nsecs = time.Seconds();
       if (nsecs >= series[i].start.Seconds() &&
@@ -64,7 +64,7 @@ WriteDecision HistoryDue(const int istep, const ModelTime time,
     }
     return -1;
   };
-  // wrfhist.F:112-130/157-169 的 newseries 边角（含首尾相接的两条）。
+  // newseries corner cases from wrfhist.F:112-130/157-169 (including abutting windows).
   const auto is_new_series = [&](const std::vector<HistoryWindow>& series,
                                  int hit) {
     const std::int64_t nsecs = time.Seconds();

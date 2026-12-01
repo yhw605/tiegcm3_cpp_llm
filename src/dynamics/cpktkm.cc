@@ -60,8 +60,8 @@ void SpecificHeat(const DerivedConstants& constants, const State& state,
     const double* __restrict__ tn_p = tn_c.data();
     double* __restrict__ km_p = km_c.data();
     double* __restrict__ kt_p = kt_c.data();
-    // pow(t,0.69) 走 libmvec 批量（PowC4 = exp(0.69*ln x)，差几个 ULP，
-    // 门限放得下）；ti 表达式逐字保留，尾巴走标量。
+    // Batch pow(t, 0.69) via libmvec (PowC4 = exp(0.69*ln x), differs by a few ULP,
+    // within tolerance); the ti expression is kept verbatim and the tail runs scalar.
     int k = lev0;
     for (; k + 4 - 1 <= lev1 - 1; k += 4) {
       double x[4];

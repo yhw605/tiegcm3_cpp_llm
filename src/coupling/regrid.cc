@@ -17,13 +17,16 @@ std::array<double, 3> Unit3(const double lon_deg, const double lat_deg) {
   return {c * std::cos(la), c * std::sin(la), std::sin(phi)};
 }
 
-// ESMF 的双线性（esmf_RegridEntry）不在经纬度平面里定参数，而是在**过四个源结点
-// 单位向量的双线性曲面**上定参数：解 P(s,t) 与目的点向量共线，权重仍是
-// (1−s)(1−t)、s(1−t)、st、(1−s)t。平面分数与它差到 2.8e-3 个格子（=0.007° 的定位差，
-// 极区 ped/hall 随纬度的尺度只有几公里，所以场值能差到相对 0.36）；换成曲面参数后
-// 与 ESMF 的 (fx, fy) 在整个磁网格 7851 个目的点上对齐到 1e-8 格（20 号 §6.91）。
-// 起点给平面分数（同在一格内，落在收敛域），迭代次数固定——牛顿法在收敛后仍会以
-// ~1e-14 的步长抖动，固定次数才能让同一格在任何 rank 上得到同一个数。
+// ESMF bilinear regridding (esmf_RegridEntry) parameterizes not in the lon-lat plane,
+// but on the **bilinear surface through the unit vectors of the four source vertices**:
+// solving for P(s,t) collinear with the destination unit vector, with weights still
+// (1-s)(1-t), s(1-t), st, (1-s)t. Planar fractions differ from this by up to 2.8e-3 cells
+// (=0.007 deg position offset; polar ped/hall scale heights are only a few km in latitude,
+// so field values can differ by 0.36 relative). Using surface parameters aligns (fx, fy)
+// with ESMF to 1e-8 cells across all 7851 destination points of the magnetic grid (doc 20 sec 6.91).
+// Initial guess is the planar fraction (in the same cell, inside the basin of convergence),
+// with a fixed iteration count -- Newton's method jitters at ~1e-14 after convergence, so a
+// fixed count ensures every rank produces the exact same number for the same cell.
 void SurfaceParams(const std::array<double, 3>& c00,
                    const std::array<double, 3>& c10,
                    const std::array<double, 3>& c11,
@@ -98,8 +101,9 @@ void LocateRegular(const std::vector<double>& lon,
   *pole_row = -1;
   *ring_w = 0.0;
 
-  // 经度的区间：先把目的点经度折进 [lon.front(), lon.front()+360)，再二分。
-  // 返回东邻结点的经度（接缝那一格取 +360，向量不变但曲面参数化连续）。
+  // Longitude bracket: fold destination longitude into [lon.front(), lon.front()+360), then
+  // binary search. Returns the east neighbor's longitude (+360 on the seam cell so the unit
+  // vector is unchanged while surface parameterization remains continuous).
   auto lon_bracket = [&](double xx_in, int* ilo, int* ihi,
                          double* f) -> double {
     const double span0 = lon.front() + 360.0;
@@ -127,10 +131,12 @@ void LocateRegular(const std::vector<double>& lon,
     return lon[*ihi];
   };
 
-  // 源是结点网格，最外两条纬圈之外没有结点。ESMF 的处理是把网格在 ±90 各补一个
-  // 「极点结点」，其值等于那条最外纬圈的整圈平均，然后照常双线性——混入整圈平均的
-  // 份额与经度分数都是这个**退化格**的曲面参数，不是纬度的线性比（§6.95 钉住结构，
-  // §6.97 补上这一句：线性比在这六个点上还差 2e-4，混进场值就是 1e-5 量级）。
+  // The source is a node grid with no nodes poleward of the outermost two latitude rings.
+  // ESMF handles this by adding a "pole node" at +/-90 whose value equals the zonal ring
+  // mean of the outermost latitude ring, then doing normal bilinear interpolation -- both
+  // the ring-mean blend weight and the longitude fraction are surface parameters of this
+  // **degenerate cell**, not a linear latitude ratio (sec 6.95 pinned the structure, sec 6.97
+  // added this: linear ratio still differed by 2e-4 at those six points, ~1e-5 in field values).
   if (y > lat.back() || y < lat.front()) {
     const bool north = (y > lat.back());
     const int je = north ? nlat - 1 : 0;
@@ -138,14 +144,15 @@ void LocateRegular(const std::vector<double>& lon,
     const double den = north ? (90.0 - edge) : (edge + 90.0);
     *ring_w = den > 0.0 ? (north ? (y - edge) / den : (edge - y) / den) : 1.0;
     *pole_row = je;
-    // 退化格：南（北）边是最外纬圈的两个结点，北（南）边两个都折叠到极点。
+    // Degenerate cell: south (north) edge is two nodes on the outermost ring; north (south)
+    // edge has both vertices collapsed to the pole.
     int ilo = 0;
     int ihi = 0;
     double s = 0.0;
     const double lon_e = lon_bracket(x, &ilo, &ihi, &s);
     const double t = *ring_w;
     *i0 = ilo;
-    // 目的点自己的经度参数与极点分数都由曲面参数给出。
+    // Both longitude parameter and pole fraction for the destination point come from surface params.
     double ss = s;
     double tt = t;
     const std::array<double, 3> pole = Unit3(0.0, north ? 90.0 : -90.0);
@@ -153,7 +160,7 @@ void LocateRegular(const std::vector<double>& lon,
                   Unit3(x, y), &ss, &tt);
     *fx = ss;
     *ring_w = std::clamp(tt, 0.0, 1.0);
-    // 双线性那半取最外纬圈本身：北半球给 (j0=nlat-2, fy=1)，南半球给 (j0=0, fy=0)。
+    // Bilinear half uses the outermost latitude ring itself: (j0=nlat-2, fy=1) for NH, (j0=0, fy=0) for SH.
     *j0 = north ? nlat - 2 : 0;
     *fy = north ? 1.0 : 0.0;
     return;
@@ -248,7 +255,7 @@ void LocateCurvilinear(int nlon, int nlat, std::span<const double> lon,
       *j0 = j;
       *fx = s;
       *fy = t;
-      // 选了格再把参数换到 ESMF 那条曲面上（平面 NewtonCell 只当定位用）。
+      // Once the cell is chosen, re-parameterize on ESMF's surface (planar NewtonCell is only for cell search).
       SurfaceParams(vec(lon[at(i, j)], lat[at(i, j)]),
                     vec(lon[at(ie, j)], lat[at(ie, j)]),
                     vec(lon[at(ie, j + 1)], lat[at(ie, j + 1)]),
@@ -266,7 +273,8 @@ void LocateCurvilinear(int nlon, int nlat, std::span<const double> lon,
   south /= nlon;
   north /= nlon;
   *pole_row = (std::fabs(y - south) <= std::fabs(y - north)) ? 0 : nlat - 1;
-  // 曲线网格没有「极点结点」可用（它的最外一圈不是纬圈），落网外的点只能整圈平均。
+  // Curvilinear grids have no "pole node" (the outermost ring is not a latitude circle),
+  // so points outside the grid can only take the full-ring average.
   *ring_w = 1.0;
 }
 
@@ -312,9 +320,11 @@ RegridMap BuildBilinearMap(int src_nlon, int src_nlat,
                         dst_lon_deg[d], dst_lat_deg[d], &i0, &j0, &fx, &fy,
                         &pole, &ring_w);
     }
-    // 曲面参数偶尔落在 [0,1] 外一点点（目的点其实在邻格四角所包的曲面里）。把它折回
-    // 本格：否则「支撑集 = (i0..i0+1)×(j0..j0+1)」这条假设不成立，从 ESMF 反解权重时
-    // 这几点会退回解析（20 号 §6.97 里模型输出的差就全部来自它们）。
+    // Surface parameters occasionally fall slightly outside [0,1] (when the destination
+    // actually lies inside the surface spanned by an adjacent cell's four corners). Fold
+    // back into this cell: otherwise the assumption "support = (i0..i0+1)x(j0..j0+1)"
+    // fails and inverting weights from ESMF falls back to analytical at those points
+    // (all model-output diffs in doc 20 sec 6.97 came from them).
     if (pole < 0) {
       while (fy >= 1.0 && j0 + 1 < src_nlat) {
         fy -= 1.0;
@@ -345,10 +355,13 @@ RegridMap BuildBilinearMap(int src_nlon, int src_nlat,
 
 namespace {
 
-// 假设 ESMF 在这个目的点上的支撑集是「逻辑格 (iL,jL) 的四角」，从五个矩解四权重并自检。
-// 四个一阶矩闭式可解：mi = w10+w11、mj = w01+w11，而 mij 展开后剩下 jL·w10 + iL·w01 +
-// (iL+jL+1)·w11，代回去就是 w11 = mij − jL·mi − iL·mj。两个平方矩只当检验（四个矩解四个
-// 未知数永远有解，多一个独立矩才看得出支撑集不对）。`enc_b` 选列号的那套编码。
+// Assuming ESMF's support at this destination point is the 4 corners of logical cell
+// (iL,jL), solve 4 weights from 5 moments and self-check.
+// The 4 first-order moments solve in closed form: mi = w10+w11, mj = w01+w11, and mij
+// expands to jL*w10 + iL*w01 + (iL+jL+1)*w11, giving w11 = mij - jL*mi - iL*mj.
+// The two second-order moments serve only as validation (4 moments for 4 unknowns always
+// have a solution; an extra independent moment detects wrong support). `enc_b` selects
+// the column-index encoding.
 bool SolveEsmfWeights(const WeightMoments& mom, int d, bool enc_b, double iL,
                       double jL, std::array<double, 4>* out) {
   const double m0 = mom.one[d];
@@ -370,8 +383,9 @@ bool SolveEsmfWeights(const WeightMoments& mom, int d, bool enc_b, double iL,
       std::fabs(mq - pred_c2) > 1e-6) {
     return false;
   }
-  // ESMF 允许小幅负权重（目的单元的四角没把目的点严格包住时它就外插），所以这里放
-  // ±5% 而不是 [0,1]；再越界的点是真的定位不上。
+  // ESMF permits small negative weights (it extrapolates when the cell corners do not
+  // strictly enclose the destination point), so allow +/-5% instead of [0,1]; anything
+  // beyond that truly failed to locate.
   constexpr double kLo = -0.05, kHi = 1.05;
   if (!(std::fabs(m0 - 1.0) < 1e-9 && w00 > kLo && w00 < kHi && w10 > kLo &&
         w10 < kHi && w11 > kLo && w11 < kHi && w01 > kLo && w01 < kHi)) {
@@ -392,8 +406,9 @@ int AttachEsmfWeights(RegridMap* map, const WeightMoments& mom) {
     if (map->pole_row[d] >= 0) continue;
     const int i0 = map->i0[d];
     const int j0 = map->j0[d];
-    if (j0 + 1 >= map->src_nlat) continue;  // 北缘那一格没有「下一行」
-    // 接缝那格的东邻是第 0 列，列号在编码 a 下不连续，改用编码 b。
+    if (j0 + 1 >= map->src_nlat) continue;  // northernmost edge cell has no next row
+    // On the seam cell, the east neighbor is column 0, whose index is discontinuous under
+    // encoding a, so switch to encoding b.
     const bool seam = (i0 == nlon - 1);
     std::array<double, 4> w{};
     if (!SolveEsmfWeights(mom, d, seam,
@@ -427,8 +442,9 @@ int DeriveEsmfSupport(RegridMap* map, const WeightMoments& mom) {
     }
     std::array<double, 4> w{};
     bool found = false;
-    // 一阶矩的商就是 i0+fx、j0+fy：取整给候选格，±1 再各试一次（fx/fy 略微越界时
-    // 取整会差一格）。列号两套编码都试：接缝那一格只有在编码 b 下才连续。
+    // Quotients of first-order moments give i0+fx, j0+fy: floor gives the candidate cell,
+    // and +/-1 retries cover slight fx/fy overshoot. Try both column encodings: the seam
+    // cell is contiguous only under encoding b.
     const int jr = static_cast<int>(std::floor(mom.row[d] / m0));
     for (int enc = 0; enc < 2 && !found; ++enc) {
       const bool enc_b = (enc == 1);
@@ -440,12 +456,12 @@ int DeriveEsmfSupport(RegridMap* map, const WeightMoments& mom) {
         for (int di = (ir == 0 ? 0 : -1); di <= 1 && !found; ++di) {
           const int iL = ir + di;
           if (iL < 0 || iL >= nlon) continue;
-          if (!enc_b && iL + 1 >= nlon) continue;  // 编码 a 下接缝那格不连续
+          if (!enc_b && iL + 1 >= nlon) continue;  // seam cell is discontinuous in encoding a
           if (!SolveEsmfWeights(mom, d, enc_b, double(iL), double(jL), &w)) {
             continue;
           }
-          // 逻辑列号回成源网格的列下标：编码 a 里 L 就是第 L 列，编码 b 里
-          // L = (c+1) mod nlon。
+          // Map logical column index back to source grid column index: in encoding a, L is
+          // column L; in encoding b, L = (c+1) mod nlon.
           map->i0[d] = enc_b ? (iL - 1 + nlon) % nlon : iL;
           map->j0[d] = jL;
           found = true;
@@ -457,15 +473,16 @@ int DeriveEsmfSupport(RegridMap* map, const WeightMoments& mom) {
       continue;
     }
     map->esmf_w[d] = w;
-    map->fx[d] = w[1] + w[2];  // 只作诊断用：apply 走 esmf_w
+    map->fx[d] = w[1] + w[2];  // diagnostic only: apply uses esmf_w
     map->fy[d] = w[3] + w[2];
   }
   return bad;
 }
 
-// 一个目的点的 nlev_out 层：权重优先用从 ESMF 路由反解出来的那四个，极点环那批
-// 再混上整圈平均。`src_stride` 是源数组的列方向步长（可以比 map.src_nlon 大，用来
-// 直接读带周期列的那份），`k_first` 是源里第一个要用的层。
+// Apply nlev_out levels at one destination point: prefer the four weights inverted from
+// ESMF routes, and blend in the zonal ring mean for the polar-ring points. `src_stride`
+// is the column stride of src (may exceed map.src_nlon to read directly from the array with
+// periodic columns), and `k_first` is the first source level to use.
 static void ApplyPoint(const RegridMap& map, int d, int src_stride,
                        int src_nlev, int k_first, int nlev_out,
                        const double* src, double* dst) {
@@ -503,7 +520,7 @@ static void ApplyPoint(const RegridMap& map, int d, int src_stride,
   const std::size_t b01 =
       j1 * colstep + static_cast<std::size_t>(i0) * src_nlev + base;
   const std::size_t b_ring =
-      static_cast<std::size_t>(pole) * colstep + base;  // pole < 0 时不用
+      static_cast<std::size_t>(pole) * colstep + base;  // unused when pole < 0
   if (pure_ring) {
     const double inv_nlon = 1.0 / nlon;
     std::fill_n(dst, nlev_out, 0.0);
@@ -579,8 +596,10 @@ void ApplyRegridRectBatch(const RegridMap& map, int src_stride, int src_nlev,
   const std::size_t base = static_cast<std::size_t>(k_first);
   const double inv_nlon = 1.0 / nlon;
 
-  // 极圈纬向均值只依赖源极行（pole = 0 或 nlat - 1），按需计算一次并跨所有近极目的点复用，
-  // 避免对数百个近极磁网格点重复做 strided 整圈求和（求和顺序 ii=0..nlon-1 逐位一致）。
+  // Polar zonal mean depends only on the source polar row (pole = 0 or nlat - 1); compute
+  // once on demand and reuse across all near-pole destination points, avoiding repeated
+  // strided full-ring sums for hundreds of near-pole magnetic grid points (summation order
+  // ii=0..nlon-1 is bitwise identical).
   static thread_local std::vector<double> ring_cache;
   const std::size_t ring_stride =
       static_cast<std::size_t>(nfields) * static_cast<std::size_t>(nlev_out);

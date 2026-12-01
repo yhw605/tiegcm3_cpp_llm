@@ -13,7 +13,7 @@
 namespace tiegcm {
 namespace {
 
-// 表头里的列标签：1900.0 是历元，2025-30 是末历元之后的长期变化区间。
+// Column labels in the header: 1900.0 is an epoch; 2025-30 is the post-final-epoch secular variation interval.
 bool IsSecularVariationLabel(std::string_view label) {
   return label.find('-') != std::string_view::npos;
 }
@@ -39,8 +39,10 @@ std::vector<std::string> SplitWhitespace(std::string_view line) {
   return out;
 }
 
-// 官方文本是定宽输出，个别值会被拆成两个 token（"-29619." 加 "4"）。只在 token
-// 数多于表头列数时拼接，凑不齐就交给调用方报错，避免把两个合法值误并成一个。
+// Official text uses fixed-width formatting, so some values split into two
+// tokens ("-29619." and "4"). Only join when token count exceeds the header
+// column count, leaving shortfalls to caller validation to avoid merging two
+// valid values.
 std::vector<std::string> JoinSplitValues(const std::vector<std::string>& raw,
                                          std::size_t want) {
   std::vector<std::string> out;
@@ -70,7 +72,7 @@ struct CoefficientRow {
   char kind = 'g';
   int n = 0;
   int m = 0;
-  std::vector<double> values;  // 与表头列同序
+  std::vector<double> values;  // Same order as header columns
 };
 
 }  // namespace
@@ -82,8 +84,8 @@ std::expected<IgrfTable, std::string> IgrfTable::Load(
     return std::unexpected("打不开 IGRF 系数文件：" + file.string());
   }
 
-  std::vector<double> epoch_list;       // 表头里的历元，升序
-  std::vector<std::size_t> epoch_slot;  // 各历元在 values 里的下标
+  std::vector<double> epoch_list;       // Epochs from header, ascending
+  std::vector<std::size_t> epoch_slot;  // Index of each epoch in values
   std::vector<std::size_t> sv_slot;
   std::vector<CoefficientRow> rows;
   const std::string where = file.string();
@@ -116,7 +118,7 @@ std::expected<IgrfTable, std::string> IgrfTable::Load(
       continue;
     }
     if (raw[0] != "g" && raw[0] != "h") {
-      continue;  // 注释与空行
+      continue;  // Comments and blank lines
     }
     if (!have_header) {
       return std::unexpected(
@@ -173,7 +175,7 @@ std::expected<IgrfTable, std::string> IgrfTable::Load(
     nmax = std::max(nmax, row.n);
   }
   if (nmax > kApexMaxDegree) {
-    // 换代时若阶数升高，apex 的 gb/gv 尺寸（196）和 feldg 的递推要一起改。
+    // If degree increases in a future generation, update apex gb/gv size (196) and feldg recurrence together.
     return std::unexpected(where + ": 系数到 " + std::to_string(nmax) +
                            " 阶，超过 apex 支持的 " +
                            std::to_string(kApexMaxDegree) + " 阶");
@@ -213,8 +215,9 @@ std::expected<IgrfTable, std::string> IgrfTable::Load(
     }
   }
 
-  // 各历元实际给到的最高阶：更高阶在这份文件里全为 0，插值时不参与（与 IAGA
-  // 参考实现把 1995 年以前截到 10 阶的效果一致）。
+  // Highest degree actually present per epoch: higher degrees are all 0 in this
+  // file and excluded from interpolation (matches the IAGA reference
+  // implementation truncating pre-1995 epochs to degree 10).
   auto available_degree = [&](std::size_t e, bool secular_variation) {
     int highest = 0;
     for (int n = 1; n <= nmax; ++n) {
@@ -237,7 +240,7 @@ std::expected<IgrfTable, std::string> IgrfTable::Load(
   }
   table.sv_nmax_ = table.has_sv_ ? available_degree(0, true) : 0;
 
-  // 世代号由末历元推出（2025.0 -> IGRF-14），只为日志可读。
+  // Generation number inferred from last epoch (2025.0 -> IGRF-14), for log readability only.
   const int generation =
       static_cast<int>(std::lround((table.epochs_.back() - 2020.0) / 5.0)) + 13;
   table.generation_ = "IGRF-" + std::to_string(generation);
@@ -260,8 +263,8 @@ std::expected<ApexFieldCoefficients, std::string> ApexCoefficients(
   }
   const bool beyond_last = lo + 1 == epochs.size();
 
-  // 与 apex.F90::cofrm 同式：区间内 (1-f)*C_lo + f*C_hi；末历元之后
-  // C_last + (date-last)*SV，即 w_lo 固定为 1。
+  // Matches apex.F90::cofrm: (1-f)*C_lo + f*C_hi inside interval; after the
+  // last epoch, C_last + (date-last)*SV, i.e. w_lo fixed at 1.
   double w_lo = 1.0;
   double w_hi = 0.0;
   if (beyond_last) {
@@ -274,8 +277,9 @@ std::expected<ApexFieldCoefficients, std::string> ApexCoefficients(
   }
 
   ApexFieldCoefficients out;
-  // 区间内可用到右端历元的阶：1995 年的 11 阶以上在文件里全是 0，2000 年才有值，
-  // 1995-2000 之间要按 0 -> 该值线性爬升（与 Fortran 的 nmx=13 分支一致）。
+  // Inside an interval, use the right-endpoint epoch's degree: degrees >10
+  // are all 0 in 1995 and populated in 2000, so 1995-2000 ramps linearly from
+  // 0 to those values (matches Fortran nmx=13 branch).
   out.nmax = beyond_last ? std::max(table.epoch_nmax(lo), table.sv_nmax())
                          : std::max(table.epoch_nmax(lo),
                                     table.epoch_nmax(lo + 1));
@@ -303,8 +307,8 @@ std::expected<ApexFieldCoefficients, std::string> ApexCoefficients(
     return w_lo * lower + w_hi * upper;
   };
 
-  // 以下与 cofrm 的 k=2..kmx 循环同序、同乘除次序，保证与 Fortran 逐位可比。
-  // 下标 0 是 Fortran 的 gb(1)，恒为 0。
+  // Same loop order and multiply/divide sequence as cofrm k=2..kmx for bitwise
+  // comparability with Fortran. Index 0 is Fortran gb(1), always 0.
   double f0 = -1.0e-5;
   std::size_t i = 1;
   for (int n = 1; n <= out.nmax; ++n) {

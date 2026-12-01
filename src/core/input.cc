@@ -27,14 +27,14 @@ class Parser {
   bool Bool(const Json::Value& parent, const char* key);
   std::string String(const Json::Value& parent, const char* key);
   ModelTime Time(const Json::Value& parent, const char* key);
-  // 单个 [day,hr,min,sec] 或这种四元组的数组（多时间窗与 Fortran 的多组
-  // PRISTART 对应）。单组写法返回 1 个元素。
+  // A single [day,hr,min,sec] or an array of such 4-tuples (multiple windows
+  // correspond to Fortran's multiple PRISTART groups). A single tuple returns 1 element.
   std::vector<ModelTime> TimeList(const Json::Value& parent, const char* key);
   std::vector<std::string> StringList(const Json::Value& parent,
                                       const char* key);
   std::vector<IndexSample> IndexSeries(const Json::Value& parent,
                                        const char* key);
-  // 可省的数字数组，出现时必须恰好 count 个数。
+  // Optional array of numbers; when present, must contain exactly `count` numbers.
   void Numbers(const Json::Value& parent, const char* key, std::size_t count,
                double* out);
   void AllowOnly(const Json::Value& object,
@@ -46,7 +46,7 @@ class Parser {
   std::string error_;
 };
 
-// Time 与 TimeList 共用的四元组读取（[day,hr,min,sec] 全是整数）。
+// Shared 4-tuple reader for Time and TimeList ([day,hr,min,sec] are all ints).
 bool ReadQuad(const Json::Value& value, ModelTime* out) {
   if (!value.isArray() || value.size() != 4) {
     return false;
@@ -208,7 +208,7 @@ std::vector<ModelTime> Parser::TimeList(const Json::Value& parent,
     return times;
   }
   const Json::Value& value = parent[key];
-  // 单个四元组是只有一个时间窗的简写。
+  // A single 4-tuple is shorthand for a single time window.
   if (value.isArray() && !value.empty() && value[0].isInt()) {
     ModelTime first;
     if (!ReadQuad(value, &first)) {
@@ -407,8 +407,9 @@ std::string CheckSpan(ModelTime start, ModelTime stop, int step_seconds,
   return {};
 }
 
-// 多时间窗校验（wrfhist/input.F:861-1075 同口径）：每窗自洽 + 窗之间不重叠
-// （首尾相接允许）。interval 为 0 的窗是关闭的（单窗旧语义），只查起止。
+// Multi-window validation (matching wrfhist/input.F:861-1075): each window is
+// self-consistent and windows do not overlap (back-to-back is allowed).
+// A window with interval 0 is closed (legacy single-window semantics); only start/stop are checked.
 std::string CheckWindows(const std::vector<HistoryWindow>& series,
                          int step_seconds, bool interval_must_divide,
                          const char* name) {
@@ -422,8 +423,8 @@ std::string CheckWindows(const std::vector<HistoryWindow>& series,
     if (!err.empty()) {
       return std::string(name) + " 第 " + std::to_string(i + 1) + " 组: " + err;
     }
-    // Fortran 要求起止时刻都是步长的整数倍（input.F:899-904/941-947），
-    // 否则 OnGrid 的 (nsecs-n0)/step 会错位。
+    // Fortran requires start/stop times to be integer multiples of step_seconds
+    // (input.F:899-904/941-947); otherwise (nsecs-n0)/step in OnGrid misaligns.
     if (series[i].start.Seconds() % step_seconds != 0) {
       return std::string(name) + " 第 " + std::to_string(i + 1) +
              " 组的 start 必须是 step_seconds 的整数倍";
@@ -472,18 +473,18 @@ std::expected<Input, std::string> Input::Load(
           "tide3m3 振幅必须为 0（Fortran input.F:521-523 遇到正值直接 shutdown）");
     }
   }
-  // input.F:750-753：缺省/≤0 → 0，否则 → 1（0/1 开关，不是强度）。
+  // input.F:750-753: missing/<= 0 -> 0, otherwise -> 1 (0/1 toggle, not an amplitude).
   input.eddy_dif = 0;
   if (parser.Root().isMember("eddy_dif")) {
     input.eddy_dif = parser.Int(parser.Root(), "eddy_dif") > 0 ? 1 : 0;
   }
-  // duff：N(2D)+O2 速率取 Duff et al.(2003) 还是常数（chemrates.F:261）。
-  // 缺省 .false.（input.F:326），与 Fortran 一致。
+  // duff: use Duff et al. (2003) rate for N(2D)+O2 vs. constant (chemrates.F:261).
+  // Defaults to .false. (input.F:326), matching Fortran.
   input.duff = false;
   if (parser.Root().isMember("duff")) {
     input.duff = parser.Bool(parser.Root(), "duff");
   }
-  // hpss_path：HPSS 归档目录（input.F:271 缺省空=不建脚本）。
+  // hpss_path: HPSS archive directory (input.F:271, empty by default = no script generated).
   if (parser.Root().isMember("hpss_path")) {
     input.hpss_path = parser.String(parser.Root(), "hpss_path");
   }
@@ -534,7 +535,7 @@ std::expected<Input, std::string> Input::Load(
   if (secondary != nullptr) {
     parser.AllowOnly(*secondary, kSecondaryKeys, "secondary");
     input.secondary = ReadHistory(&parser, *secondary, true);
-    // sech_nbyte：Fortran input.F:1536-1541 缺省 4，只许 4/8。
+    // sech_nbyte: Fortran input.F:1536-1541 defaults to 4; only 4 or 8 allowed.
     input.secondary.sech_nbyte = 4;
     if (secondary->isMember("sech_nbyte")) {
       input.secondary.sech_nbyte = parser.Int(*secondary, "sech_nbyte");
@@ -558,14 +559,16 @@ std::expected<Input, std::string> Input::Load(
     input.boundary.saber_ncfile = optional_path("saber_ncfile");
     input.boundary.tidi_ncfile = optional_path("tidi_ncfile");
     input.boundary.ctmt_ncfile = optional_path("ctmt_ncfile");
-    // 背景下边界数据文件（bgrd_data.F）。与 GSWM/SABER/TIDI/CTMT 都不互斥：
-    // 它替换背景，之后 GSWM/Hough 照加（只有 SABER/TIDI/CTMT 会跳过中段）。
+    // Background lower-boundary data file (bgrd_data.F). Not mutually exclusive
+    // with GSWM/SABER/TIDI/CTMT: it replaces the background, after which GSWM/Hough
+    // are still added (only SABER/TIDI/CTMT skip the middle stage).
     input.boundary.bgrddata_ncfile = optional_path("bgrddata_ncfile");
     const bool climatology = !input.boundary.saber_ncfile.empty() ||
                              !input.boundary.tidi_ncfile.empty() ||
                              !input.boundary.ctmt_ncfile.empty();
-    // 四个 GSWM 文件各自独立可选（与 Fortran 逐个 len_trim>0 对应）：
-    // 缺席的 mi 分量走 Hough 解析潮汐，缺席的 nm 分量直接跳过。
+    // The four GSWM files are each independently optional (matching Fortran's
+    // per-file len_trim > 0 checks): missing mi components use analytical Hough
+    // tides; missing nm components are simply skipped.
     const auto gswm_path = [&](const char* key) {
       if (!boundary->isMember(key)) {
         return std::string();
@@ -777,8 +780,8 @@ std::expected<Input, std::string> Input::Load(
     const Json::Value* iono = parser.Object(parser.Root(), "ionosphere");
     if (iono != nullptr) {
       parser.AllowOnly(*iono, kIonosphereKeys, "ionosphere");
-      // 逐键可省：Fortran 的每一个键都有自己的默认（多半是「关」），只给其中
-      // 一个不会把其他几个清成 0。
+      // Each key is optional: Fortran defaults each individually (mostly off), so
+      // setting one does not zero out the others.
       if (iono->isMember("colfac")) {
         input.ionosphere.colfac = parser.Number(*iono, "colfac");
       }
@@ -893,9 +896,9 @@ std::expected<Input, std::string> Input::Load(
   if (parser.Failed()) {
     return std::unexpected(parser.Error());
   }
-  // input.F:485-520。缺省（没写键）→ 全 0；写了就必须恰好 10/2 个数
-  // （parser.Numbers 已保证）；振幅 tide(1:5)/tide2(1) 小于 0 拒绝——注意
-  // 零是允许的（原文判 `< 0.`，不是 `<= 0.`，尽管报错信息写的是 be > 0）。
+  // input.F:485-520: omitted -> all zeros; if present, must have 10/2 numbers
+  // (enforced by parser.Numbers); negative amplitudes tide(1:5)/tide2(1) are rejected —
+  // note zero is allowed (source checks `< 0.`, not `<= 0.`, though its error message says > 0).
   for (int i = 0; i < 5; ++i) {
     if (input.tide[static_cast<std::size_t>(i)] < 0.0) {
       return std::unexpected("tide: amplitudes tide(1:5) must be >= 0");
@@ -907,14 +910,15 @@ std::expected<Input, std::string> Input::Load(
   if (input.nstep_sub <= 0) {
     return std::unexpected("nstep_sub 必须为正");
   }
-  // colfac 是碰撞频率公式里的乘子（conductivity.F:88、oplus.F:369-371），负的
-  // 或零会让 O+ 与 O 的共振碰撞项消失或反号，Fortran 没有校验但配置者不可能
-  // 想要它。其余 ionosphere 的键由 oplus.F 自己的开关条件兜着，不在这里加
-  // 范围检查——那两个 cap/floor 分支的有效条件是「几个键同时非零」。
+  // colfac is a multiplier in the collision-frequency formula (conductivity.F:88,
+  // oplus.F:369-371): <= 0 would zero or flip the O+-O resonant collision term.
+  // Fortran omits this check, but no valid config wants it. Remaining ionosphere
+  // keys are guarded by oplus.F's own switch conditions rather than range checks here
+  // (those cap/floor branches require multiple keys to be nonzero simultaneously).
   if (input.ionosphere.colfac <= 0.0) {
     return std::unexpected("ionosphere: colfac 必须为正");
   }
-  // input.F:684-695 强制 electron_heating ∈ {4,6}，其余一律 shutdown。
+  // input.F:684-695 requires electron_heating in {4, 6}; anything else triggers shutdown.
   if (input.ionosphere.electron_heating != 4 &&
       input.ionosphere.electron_heating != 6) {
     return std::unexpected("ionosphere: electron_heating 只能取 4 或 6");
@@ -933,7 +937,7 @@ std::expected<Input, std::string> Input::Load(
   if (!secondary_error.empty()) {
     return std::unexpected(secondary_error);
   }
-  // 整轮步数横跨所有窗（含窗之间的空隙，模型时间照走，只是那几步不写）。
+  // Total step count spans all windows (including gaps between windows; model time advances without writing).
   input.nstep = (input.primary.series.back().stop -
                  input.primary.series.front().start) /
                 input.step_seconds;

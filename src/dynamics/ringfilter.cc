@@ -10,8 +10,9 @@
 namespace tiegcm {
 namespace {
 
-// 一层内的槽位。所有工作数组都按 (经度或块号 或 阶数, 层) 排布，层是最快维，
-// 与 Fortran 的 `dimension(nlon,lev0:lev1)` 一致。
+// Slots within a level. All work arrays are laid out as
+// (lon or chunk_id or order, level) with level-fastest, matching Fortran's
+// `dimension(nlon,lev0:lev1)`.
 struct Levels {
   int lev0;
   int nlev;
@@ -26,9 +27,10 @@ struct Levels {
   }
 };
 
-// 跨纬度复用的工作区：RingFilterAllLatitudes 在一条纬带里只分配一次，三角表
-// 也只建一次（它只依赖 i、m 与 dlamda）。复用不改变任何表达式的求值顺序，
-// 结果与原实现逐位相同。
+// Workspace reused across latitudes: RingFilterAllLatitudes allocates once per
+// latitude band, and trig tables are built once (depending only on i, m, and
+// dlamda). Reuse does not alter expression evaluation order, so results are
+// bit-identical to the original implementation.
 struct Scratch {
   std::vector<double> cos_tab;
   std::vector<double> sin_tab;
@@ -324,7 +326,7 @@ void RingFilterSliceImpl(const DerivedConstants& constants, const Grid& grid,
       }
     }
   }
-  // 四个周期列（ringfilter.F:154-156）。
+  // Four periodic columns (ringfilter.F:154-156).
   double* __restrict__ p0 = slice;
   double* __restrict__ p1 = slice + col_stride;
   double* __restrict__ pe0 =

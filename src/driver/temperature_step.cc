@@ -17,15 +17,15 @@ std::expected<void, std::string> UpdateLowerBoundary(
   if (nlon < 1 || nlat < 1) {
     return std::unexpected("UpdateLowerBoundary: 网格过小");
   }
-  // gswm 为空指针时按空集处理（调用方把 replace_gswm/空指针都归一到这里）。
+  // Treat nullptr gswm as empty (caller normalizes both replace_gswm and nullptr here).
   const std::vector<GswmClimatology> kEmptyForcing;
   const std::vector<GswmClimatology>& gswm =
       forcing.gswm != nullptr ? *forcing.gswm : kEmptyForcing;
   if (forcing.hough != nullptr && forcing.step_seconds <= 0) {
     return std::unexpected("UpdateLowerBoundary: Hough 步长非法");
   }
-  // 背景（181 K 与 zbound），或 bgrddata 覆盖；再按 [mi_di, mi_sdi, nm_di,
-  // nm_sdi] 逐分量加。
+  // Background (181 K and zbound), or bgrddata override; then add components in
+  // [mi_di, mi_sdi, nm_di, nm_sdi] order.
   auto boundary = AssembleLowerBoundary(nlon + 4, nlat, {});
   if (!boundary) {
     return std::unexpected(boundary.error());
@@ -58,8 +58,8 @@ std::expected<void, std::string> UpdateLowerBoundary(
       }
       continue;
     }
-    // 文件缺席：mi 分量走 Hough（SABER/TIDI/CTMT 模式下 use_* 为假，全跳，
-    // 与 goto 100 一致）；nm 分量没有 Hough 分支，直接跳过。
+    // File absent: mi components use Hough (in SABER/TIDI/CTMT mode use_* is false,
+    // skipping all, matching goto 100); nm components have no Hough branch and are skipped.
     if (forcing.hough == nullptr) continue;
     const bool use =
         (c == 0) ? forcing.hough->use_diurnal : forcing.hough->use_semidiurnal;
@@ -125,14 +125,15 @@ LoopHooks TemperatureHooks(const TemperatureStepConfig& config) {
         CalendarOf(CalendarState{config.year, config.calendar_start_day},
                    time.day, config.calendar_advance > 0);
     tide_time.day = calendar.day;
-    // Fortran iter（绝对步数）= 后增时间換算；Hough 复指数用它，不用相对 istep。
-    // SABER/TIDI/CTMT 模式下（goto 100）GSWM 与 Hough 全跳：掩码清零。
+    // Fortran iter (absolute step count) = converted from incremented time; Hough
+    // complex exponentials use this rather than relative istep.
+    // In SABER/TIDI/CTMT mode (goto 100), both GSWM and Hough are skipped: zero mask.
     const std::int64_t iter_abs =
         config.step_seconds > 0 ? time.Seconds() / config.step_seconds : 0;
     const std::array<bool, 4> present =
         replace_gswm ? std::array<bool, 4>{false, false, false, false}
                      : config.gswm_present;
-    // SABER/TIDI/CTMT 模式下 Hough 也不加（goto 100）。
+    // Hough is also omitted in SABER/TIDI/CTMT mode (goto 100).
     const HoughTides* hough = replace_gswm ? nullptr : config.hough;
     const LowerBoundaryForcing forcing{
         tides, present, hough, config.step_seconds, iter_abs, config.bgrd};

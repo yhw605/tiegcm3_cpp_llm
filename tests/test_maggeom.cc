@@ -1,4 +1,4 @@
-// apxparm 全量装配 (SetupMagneticGeometry) + consdyn dt0dts/dt1dts。
+// Full apxparm assembly (SetupMagneticGeometry) + consdyn dt0dts/dt1dts.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -19,11 +19,11 @@ using tiegcm::testing::kPi;
 using tiegcm::testing::kRtd;
 
 constexpr double kFieldTolerance = 1e-12;
-constexpr double kRoundTripTolerance = 0.2;  // 度
-constexpr double kInterpTolerance = 1e-10;   // 弧度
+constexpr double kRoundTripTolerance = 0.2;  // deg
+constexpr double kInterpTolerance = 1e-10;   // rad
 
-// 装配一次 dynamo=1 与 dynamo=0 的磁几何供各测试共享（apxparm 全量装配昂贵，
-// 且 ApexFortranBackend 的 setup 状态是进程级共享的，故 mall 往返也复用同一份）。
+// Assemble dynamo=1 and dynamo=0 magnetic geometries once for sharing across tests (full apxparm assembly
+// is expensive, and ApexFortranBackend setup state is process-shared, so mall round-trips reuse the same instance).
 struct GeometryContext {
   tiegcm::ApexFortranBackend apex;
   tiegcm::MagneticGrid mag;
@@ -96,7 +96,7 @@ TEST(MagneticGeometry, GridDimensionsAndFieldRanges) {
   EXPECT_EQ(index_out_of_range, 0) << "im/jm 越界";
   EXPECT_EQ(weight_out_of_range, 0) << "dim/djm 越界";
 
-  // 130 km 上 |B| 约 0.15..0.75 高斯。
+  // At 130 km, |B| is ~0.15..0.75 Gauss.
   EXPECT_GT(bmin, 0.15);
   EXPECT_LT(bmax, 0.75);
   EXPECT_GE(amin, -kPi / 2 - 1e-9) << "alatm 超出 ±π/2";
@@ -133,7 +133,7 @@ TEST(MagneticGeometry, InteriorQuantitiesArePositiveAndNormalized) {
   }
 }
 
-// 磁->地理插值：wt 单位分解、ig/jg 边界。
+// Mag->Geo interpolation: wt partition of unity, ig/jg bounds.
 TEST(MagneticGeometry, MagSideWeightsPartitionUnity) {
   const tiegcm::MagneticGeometry& g = Ctx().dyn;
   int weight_out_of_range = 0;
@@ -160,9 +160,9 @@ TEST(MagneticGeometry, MagSideWeightsPartitionUnity) {
   EXPECT_EQ(index_out_of_range, 0) << "ig/jg 越界";
 }
 
-// gdlatdeg/gdlondeg 经 apex_mall 往返应回到 (ylatm,ylonm)。磁极行（j=1,nmlat）
-// 上准偶极经度奇异：所有经度收敛到同一点，apex_mall 返回的 alon 无意义，
-// 故跳过经度往返（与 heelis 一致）。
+// Round-trip of gdlatdeg/gdlondeg via apex_mall should return to (ylatm,ylonm). On magnetic pole rows
+// (j=1,nmlat) quasi-dipole longitude is singular: all longitudes converge to the same point and alon
+// returned by apex_mall is meaningless, so skip the longitude round-trip (consistent with heelis).
 TEST(MagneticGeometry, MagToGeoRoundTripViaApexMall) {
   auto& ctx = Ctx();
   const tiegcm::MagneticGeometry& g = ctx.dyn;
@@ -192,7 +192,7 @@ TEST(MagneticGeometry, MagToGeoRoundTripViaApexMall) {
   EXPECT_LT(rt_lon, kRoundTripTolerance) << "磁->地理往返经度误差过大";
 }
 
-// 地理->磁插值基点的双线性恒等式：alonm、alatm 应能被 (im,jm,dim,djm) 精确重构。
+// Geo->Mag interpolation base-point bilinear identity: alonm and alatm must be accurately reconstructed by (im,jm,dim,djm).
 TEST(MagneticGeometry, GeoToMagneticBilinearInterpolationIdentity) {
   auto& ctx = Ctx();
   const tiegcm::MagneticGeometry& g = ctx.dyn;
@@ -216,10 +216,10 @@ TEST(MagneticGeometry, GeoToMagneticBilinearInterpolationIdentity) {
   EXPECT_LT(lon_err, kInterpTolerance) << "alonm 双线性重构误差过大";
 }
 
-// consdyn：极点 dt0dts=1、dt1dts=0；赤道 dt0dts=0；非赤道内点 dt0dts 为正。
+// consdyn: at poles dt0dts=1, dt1dts=0; at equator dt0dts=0; non-equator interior points have positive dt0dts.
 TEST(MagneticGeometry, ConsdynPoleEquatorBehaviour) {
   for (const auto* g : {&Ctx().dyn, &Ctx().nodyn}) {
-    const int eq = (g->nmlat - 1) / 2;  // 赤道 0 基索引
+    const int eq = (g->nmlat - 1) / 2;  // 0-based equator index
     EXPECT_NEAR(g->dt0dts[0], 1.0, kFieldTolerance) << "南极 dt0dts 应为 1";
     EXPECT_NEAR(g->dt0dts[g->nmlat - 1], 1.0, kFieldTolerance)
         << "北极 dt0dts 应为 1";
@@ -230,15 +230,15 @@ TEST(MagneticGeometry, ConsdynPoleEquatorBehaviour) {
     for (int j = 1; j <= g->nmlat - 2; ++j) {
       ASSERT_TRUE(std::isfinite(g->dt0dts[j])) << "dt0dts 非有限，j=" << j;
       if (j != eq) {
-        // 赤道处 tanths=0 -> dt0dts=0；其余内点应为正。
+        // At the equator tanths=0 -> dt0dts=0; all other interior points must be positive.
         EXPECT_GT(g->dt0dts[j], 0.0) << "非赤道 dt0dts 应为正，j=" << j;
       }
     }
   }
 }
 
-// dynamo<=0 时 dt1dts 恒为 0；dynamo>0 时内点非零，赤道约 r0/r1≈60.9。
-// dt0dts 在两种模式下解析相同（sqrt(1+4tanths²) 相消），只有 dt1dts 不同。
+// When dynamo<=0, dt1dts is identically 0; when dynamo>0, interior points are nonzero and equator is ~r0/r1≈60.9.
+// dt0dts is analytically identical in both modes (sqrt(1+4tanths^2) cancels), only dt1dts differs.
 TEST(MagneticGeometry, ConsdynSwitchesWithDynamoFlag) {
   auto& ctx = Ctx();
   const int eq = (ctx.dyn.nmlat - 1) / 2;

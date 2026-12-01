@@ -61,7 +61,7 @@ const std::string& WeimerCoeffsPath() {
   return path;
 }
 
-// 仓库内 pin 的官方 IGRF 系数文件；环境变量可指向别的世代做对照。
+// Official IGRF coefficient file pinned in the repo; env var may override for another generation comparison.
 const std::string& IgrfCoeffsPath() {
   static const std::string path = [] {
     if (const char* env = std::getenv("TIEGCM_IGRF_COEFFS"); env != nullptr) {

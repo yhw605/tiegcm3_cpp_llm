@@ -10,9 +10,11 @@
 namespace tiegcm {
 namespace {
 
-// 本 rank 在全局目标网格里负责的那一块（含端点）。内点版只交内点；晕区版把周期
-// 列与极点行也交出去，每个格子仍只有一个 owner。两端任务可能只拿到周期列，
-// 内点版夹完是空的。
+// Subregion of the global target grid owned by this rank (inclusive). The
+// interior variant returns only interior points; the halo variant also includes
+// periodic columns and pole rows, while still assigning each cell a single
+// owner. Edge tasks that only cover periodic columns yield an empty box after
+// clamping in the interior variant.
 struct Box {
   int i0 = 1, i1 = 0, j0 = 1, j1 = 0;
   [[nodiscard]] int Ni() const { return i1 - i0 + 1; }
@@ -28,7 +30,7 @@ Box OwnedBox(const Grid& grid, const Domain& domain, const bool halo) {
   return b;
 }
 
-// 全局下标：内点用 compact (i-3, j-1)，晕区用整网格 (i-1, j)，都是 k 最快。
+// Global index: compact (i-3, j-1) for interior, full-grid (i-1, j) for halo; k fastest in both.
 [[nodiscard]] std::size_t GlobalAt(const Grid& grid, bool halo, int i, int j,
                                    int k, int nlev) {
   const int di = halo ? (i - 1) : (i - 3);
@@ -49,11 +51,11 @@ std::vector<double> GatherBoxed(
   const int ni = mine.Ni();
   const int nj = mine.Nj();
   const bool have = ni > 0 && nj > 0;
-  // 空盒子报成 (1,0)，让对端按 rn<=0 跳过。
+  // Report an empty box as (1,0) so peers skip it via rn<=0.
   const int corners[4] = {have ? mine.i0 : 1, have ? mine.i1 : 0, mine.j0,
                           mine.j1};
 
-  // 先把各 rank 的范围收齐，再按各自长度 Allgatherv；不用假定分解方式。
+  // Gather every rank's box first, then Allgatherv by each rank's length; avoids assuming a decomposition.
   std::vector<int> boxes(static_cast<std::size_t>(size) * 4);
   MPI_Allgather(corners, 4, MPI_INT, boxes.data(), 4, MPI_INT, ModelComm());
 
@@ -69,17 +71,19 @@ std::vector<double> GatherBoxed(
     total += counts[r];
   }
 
-  // 收发缓冲都只留容量：local 的每一格在下面的循环里写，all 由 MPI_Allgatherv
-  // 按 counts 之和整块覆写，out 由最后那个 scatter 循环整块覆写（各任务的矩形块
-  // 拼起来正好盖住目标网格）。清零在这条链上是纯开销——np16 下六个场每步要抹掉
-  // 60 MB。
+  // Reserve capacity only for send/recv buffers: every element of `local` is
+  // written in the loop below, `all` is overwritten across sum(counts) by
+  // MPI_Allgatherv, and `out` is overwritten by the final scatter loop (each
+  // task's rectangle tiles the target grid). Zero-filling here is pure overhead—
+  // at np16 across six fields, it wipes 60 MB every step.
   std::vector<double> local;
   local.resize(static_cast<std::size_t>(counts[rank]));
   if (have) {
-    // 消息布局取 (j, i, k)、k 最快：源场（State 的 Field 是 k 最快）与本地的
-    // local 都是连续段。原来写成 (k, j, i)，打包时每次读跨一层的步长、拆解时每次
-    // 写跨 nlev 的步长——np16 六个场每步 28 MB 的 strided 访问就是 [dyn] 里
-    // gather 那一格的大头。
+    // Message layout is (j, i, k) with k fastest: both the source field (State
+    // Field is k-fastest) and `local` are contiguous slices. Using (k, j, i)
+    // previously caused strided reads across levels when packing and strided
+    // writes across nlev when unpacking—28 MB/step of strided access across six
+    // fields at np16 was the bulk of the [dyn] gather time.
     for (int j = mine.j0; j <= mine.j1; ++j) {
       for (int i = mine.i0; i <= mine.i1; ++i) {
         const std::size_t base =
@@ -119,10 +123,12 @@ std::vector<double> GatherBoxed(
   return out;
 }
 
-// 只把整份数组交给 root：非 root 交完自己那块就返回，不分配整球数组、也不做那
-// 590k 次的逐格散写。发电机收集里六个场的「所有人收全份」是这一格的主要成本，
-// 而 np16 下大多数 rank 一个场都用不到（重网格按 rank 分工，见 dynamo_inputs 的
-// owns 规则）。所有 rank 都必须参加这个 collective。
+// Deliver the full array only to `root`: non-root ranks return after sending
+// their chunk, avoiding allocating the full-sphere array and ~590k per-cell
+// scatters. In the dynamo gather, "everyone receives the full copy" for six
+// fields was the dominant cost, whereas at np16 most ranks do not use a single
+// field (regridding is partitioned by rank per dynamo_inputs' owns rule). All
+// ranks must participate in this collective.
 void GatherBoxedToRoot(const Grid& grid, const Domain& domain, int nlev,
                        bool halo,
                        const std::function<double(int k, int i, int j)>& at,
@@ -185,8 +191,9 @@ void GatherBoxedToRoot(const Grid& grid, const Domain& domain, int nlev,
     out->clear();
     return;
   }
-  // root 侧的散写仍是逐格，但只有 root 付这笔；布局 (j, i, k) 让收发两边都是
-  // k 最快的连续段（与 8d2c89d 同一个理由）。
+  // Root-side scatter is still per-cell, but only root pays it; (j, i, k)
+  // layout keeps both send and receive sides contiguous with k fastest (same
+  // rationale as 8d2c89d).
   for (int r = 0; r < size; ++r) {
     const int* q = boxes.data() + static_cast<std::size_t>(r) * 4;
     const int rn = q[1] - q[0] + 1;
@@ -211,7 +218,7 @@ void GatherBoxedToRoot(const Grid& grid, const Domain& domain, int nlev,
 
 namespace {
 
-// wants[f].roots 里有没有 q（升序列表，线性找即可）
+// Whether wants[f].roots contains q (ascending list, linear scan suffices)
 bool ListsRank(const std::vector<int>& roots, const int q) {
   for (const int r : roots) {
     if (r == q) return true;
@@ -231,9 +238,10 @@ void GatherGlobalFieldsToRoots(const Grid& grid, const Domain& domain,
   MPI_Comm_size(ModelComm(), &size);
   MPI_Comm_rank(ModelComm(), &rank);
   const int nf = static_cast<int>(wants.size());
-  // 目的地按步复用容量：`assign(nf, {})` 会把六份缓冲连同容量一起丢掉，于是每一步
-  // 都要重新 mmap 一遍（20 号 §6.102）。不需要的场留旧数据没人读——谁读哪场由
-  // DynamoGeoNeedsSchedule 决定，与这里的 roots 是同一张表。
+  // Reuse destination capacity across steps: `assign(nf, {})` would drop both
+  // the six buffers and their capacity, forcing re-mmap on every step (§6.102).
+  // Unused fields retain stale data that nobody reads—which rank reads which
+  // field is determined by DynamoGeoNeedsSchedule, the same table as `roots` here.
   if (out->size() != static_cast<std::size_t>(nf)) {
     out->resize(static_cast<std::size_t>(nf));
   }
@@ -244,9 +252,10 @@ void GatherGlobalFieldsToRoots(const Grid& grid, const Domain& domain,
   const bool have = ni > 0 && nj > 0;
   const int corners[4] = {have ? mine.i0 : 1, have ? mine.i1 : 0, mine.j0,
                           mine.j1};
-  // 盒子表与由它算出的所有段长/位移在一个 run 里不变（分解、场数、层数都不变），
-  // 所以这次 Allgather 只做一次，之后每步直接查表 ⇒ 收集段每步只剩一次 collective
-  // （20 号 §6.104）。
+  // The box table and all derived segment lengths/displacements are invariant
+  // within a run (decomposition, field count, and levels never change), so this
+  // Allgather runs once and subsequent steps look up the cached schedule =>
+  // gather takes only one collective per step (§6.104).
   std::vector<int>& boxes = sc->boxes;
   std::vector<int>& blk = sc->blk;
   std::vector<int>& nneed = sc->nneed;
@@ -261,10 +270,10 @@ void GatherGlobalFieldsToRoots(const Grid& grid, const Domain& domain,
     boxes.resize(static_cast<std::size_t>(size) * 4);
     MPI_Allgather(corners, 4, MPI_INT, boxes.data(), 4, MPI_INT, ModelComm());
 
-    // 每个 rank 的**本地块**大小（发出去的那一段的字节数按块算，各 sender 不同）
+    // Each rank's **local block** size (sent segment byte count depends on block, varies by sender)
     blk.assign(static_cast<std::size_t>(size), 0);
     std::size_t covered =
-        0;  // 所有 sender 的盒子一共盖到多少列（判要不要补零）
+        0;  // Total columns covered by all senders' boxes (determines if zero-padding is needed)
     for (int r = 0; r < size; ++r) {
       const int* q = boxes.data() + static_cast<std::size_t>(r) * 4;
       const int rn = q[1] - q[0] + 1;
@@ -311,11 +320,12 @@ void GatherGlobalFieldsToRoots(const Grid& grid, const Domain& domain,
     sc->tr = tr;
   }
 
-  // 打包：每场只做一次逐格读（这是唯一动的地方，读的还是同一格同一值），再 memcpy
-  // 给需要它的每个 root。段序：收件人名下按场号升序——两边同一条约定。
+  // Pack: read each cell once per field (the only touch point, reading the same
+  // value from the same cell), then memcpy to each root that needs it. Segment
+  // order: ascending field index under each recipient—same convention on both sides.
   std::vector<double>& sbuf = sc->pack;
   sbuf.resize(
-      static_cast<std::size_t>(ts));  // 每一段都会被 copy_n 覆盖，不预置零
+      static_cast<std::size_t>(ts));  // Every segment is overwritten by copy_n; skip zero-init
   std::vector<double>& local = sc->local;
   local.resize(
       static_cast<std::size_t>(have ? blk[static_cast<std::size_t>(rank)] : 0));
@@ -356,13 +366,13 @@ void GatherGlobalFieldsToRoots(const Grid& grid, const Domain& domain,
   }
 
   std::vector<double>& rbuf = sc->stage;
-  rbuf.resize(static_cast<std::size_t>(tr));  // 收到的段全部由 MPI 写满
+  rbuf.resize(static_cast<std::size_t>(tr));  // All received segments are completely filled by MPI
   MPI_Alltoallv(sbuf.data(), scount.data(), sdisp.data(), MPI_DOUBLE,
                 rbuf.data(), rcount.data(), rdisp.data(), MPI_DOUBLE,
                 ModelComm());
 
-  // 拆包：本 rank 需要的每份场，按 sender 的盒子写回整域布局（GlobalAt 与 ToRoot 那份
-  // 同一个索引，所以逐位相同）。
+  // Unpack: write each field needed by this rank into full-domain layout per
+  // sender box (uses the same GlobalAt index as the ToRoot path, so bit-exact).
   for (int f = 0; f < nf; ++f) {
     if (!ListsRank(wants[static_cast<std::size_t>(f)].roots, rank)) {
       continue;
@@ -377,10 +387,10 @@ void GatherGlobalFieldsToRoots(const Grid& grid, const Domain& domain,
     const std::size_t nfull =
         static_cast<std::size_t>(grid.Nlon()) * grid.Nlat() * nlev;
     if (tiles_sphere) {
-      // 各 sender 的盒子正好铺满整域且互不重叠：下面那趟拆包会覆盖每一格。
+      // Sender boxes tile the full domain without overlap: the unpack loop below overwrites every cell.
       dst.resize(nfull);
     } else {
-      dst.assign(nfull, 0.0);  // 拼不满（换了分解或有重叠）时留 0，与旧口径一致
+      dst.assign(nfull, 0.0);  // Leave 0 if incomplete coverage (changed decomposition or overlap), matching legacy behavior
     }
     for (int p = 0; p < size; ++p) {
       const int* q = boxes.data() + static_cast<std::size_t>(p) * 4;

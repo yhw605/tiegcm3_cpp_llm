@@ -14,10 +14,11 @@
 namespace tiegcm {
 namespace {
 
-// fft991（fft9.F:275-283）的归一化约定：isign=-1 的分析带 1/N
-//（A(K)=(1/N)*SUM），isign=+1 的合成不带（X(J)=SUM C(K)*EXP）。
-// FFTW 的 r2c/c2r 两边都不带，所以正反变换各差一个可证明的常数倍，
-// 在下面 ForwardRow/BackwardRow 里显式处理，不藏进配置。
+// Normalization convention of fft991 (fft9.F:275-283): forward analysis (isign=-1)
+// carries 1/N (A(K)=(1/N)*SUM), while backward synthesis (isign=+1) does not
+// (X(J)=SUM C(K)*EXP). Neither FFTW r2c nor c2r carries this factor, so forward and
+// inverse transforms differ by provable constant factors, handled explicitly in
+// ForwardRow/BackwardRow below rather than hidden in configuration.
 constexpr int kNmax = 35;
 constexpr int kGatherTag = 73;
 constexpr int kScatterTag = 74;
@@ -34,10 +35,10 @@ void DestroyPlans(void* p) {
   delete plans;
 }
 
-// packed 行的格式与原来 fft991 的一致（下标从 0 起）：fx[0]=A0，
-// fx[2m]/fx[2m+1]=第 m 个余弦/正弦系数。sine 的符号由单测钉死。
-// 行缓冲一律 fftw_malloc：FFTW 的 SIMD codelet 对齐敏感，
-// std::vector 不保证 32 字节对齐。
+// Packed row layout matches fft991 (0-based): fx[0]=A0,
+// fx[2m]/fx[2m+1] = m-th cosine/sine coefficient. Sine sign is pinned by unit tests.
+// All row buffers use fftw_malloc: FFTW's SIMD codelets require strict alignment,
+// and std::vector does not guarantee 32-byte alignment.
 void ForwardRow(const FftwPlans* plans, int nlon, const double* row,
                 double* buf_in, fftw_complex* buf_sp,
                 std::vector<double>* packed) {

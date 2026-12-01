@@ -31,7 +31,7 @@ double YearFraction(int year, int day, int hour, int minute, int second) {
   return year + frac / ndays;
 }
 
-// saber_tidi.F finterp1。分子分母相同，结果就是 f1。
+// finterp1 from saber_tidi.F. Numerator and denominator are equal, so the result is simply f1.
 double Finterp1(double f0, double f1, double frac0, double frac1) {
   return f0 + (f1 - f0) * ((frac1 - frac0) / (frac1 - frac0));
 }
@@ -101,7 +101,7 @@ struct Volume {
   std::vector<double> values;
 };
 
-// 不论文件维度次序，收成 (time, lat, lon)、经度最快。
+// Pack into (time, lat, lon) with longitude-fastest, regardless of file dimension order.
 std::expected<Volume, std::string> ReadVolume(int ncid, const char* name,
                                               int nlon, int nlat, int ntime) {
   int var_id = 0;

@@ -7,12 +7,12 @@
 
 namespace tiegcm {
 
-// ExpNeg4: y[i] = exp(-x[i])；Exp4: y[i] = exp(x[i])。走 glibc libmvec 的
-// 4 路 AVX2，和标量 std::exp 差几个 ULP。
-// y[i] = log(x[i]) / log10(x[i])，同理。PowC4 是 y[i] = pow(x[i], c) 的批量版，
-// 用 exp(c*ln(x)) 拼出来（libmvec 没有向量 pow），与标量 std::pow 差几个 ULP。
-// 只给容差门（不是逐位门）覆盖的热循环用；别处继续用标量版本。
-// 尾巴（不满 4 个）一律走标量，保证任意长度结果确定。
+// ExpNeg4: y[i] = exp(-x[i]); Exp4: y[i] = exp(x[i]). Uses glibc libmvec
+// 4-way AVX2, differing by a few ULPs from scalar std::exp.
+// y[i] = log(x[i]) / log10(x[i]), similarly. PowC4 is the batched version of y[i] = pow(x[i], c),
+// composed via exp(c*ln(x)) (libmvec has no vector pow), differing by a few ULPs from scalar std::pow.
+// Intended only for hot loops covered by tolerance gates (not bit-exact gates); elsewhere keep scalar versions.
+// Remainder elements (< 4) always fall back to scalar to guarantee deterministic results for any length.
 void Acos4(const double x[4], double y[4]);
 void Atan4(const double x[4], double y[4]);
 void Cos4(const double x[4], double y[4]);
@@ -24,10 +24,10 @@ void Log10_8(const double x[8], double y[8]);
 void PowC8(const double x[8], double c, double y[8]);
 
 #ifdef __AVX2__
-// 纯 AVX2（不用 FMA，兼容 -mno-fma 与 LTO 内联）双精度 4 路 exp(x)：
-// Cody-Waite 双段归约（ln2_hi 尾 20 位为 0，k*ln2_hi 对 |k|<=1023 精确无舍入）
-// + 13 阶 Estrin 泰勒多项式（|r|<=ln2/2 时截断误差 < 4e-18 < 0.02 ULP），
-// 整个 [-690, 709] 域与 std::exp 差 <= 1 ULP；零函数调用、零 YMM 溢出。
+// Pure AVX2 (no FMA, compatible with -mno-fma and LTO inlining) 4-way double exp(x):
+// Two-part Cody-Waite reduction (low 20 bits of ln2_hi are 0, so k*ln2_hi is exact for |k|<=1023)
+// + 13th-degree Estrin Taylor polynomial (truncation error < 4e-18 < 0.02 ULP for |r|<=ln2/2),
+// within <= 1 ULP of std::exp across [-690, 709]; zero function calls, zero YMM spills.
 inline __m256d Exp4Vec(__m256d vx) noexcept {
   const __m256d inv_ln2 = _mm256_set1_pd(1.44269504088896340736);
   const __m256d ln2_hi = _mm256_set1_pd(6.93147180369123816490e-01);
@@ -74,9 +74,9 @@ inline __m256d Exp4Vec(__m256d vx) noexcept {
   return _mm256_mul_pd(poly, _mm256_castsi256_pd(exp_bits));
 }
 
-// 纯 AVX2（不用 FMA）双精度 4 路 ln(x)（x > 0 正规数）：
-// 将 m 归约到 [sqrt(2)/2, sqrt(2)]，令 u=(m-1)/(m+1)（|u|<=0.1716），
-// 用 2*u*(1 + s/3 + ... + s^9/19)（截断误差 < 8e-18 < 0.04 ULP）加 e*ln2。
+// Pure AVX2 (no FMA) 4-way double ln(x) (x > 0 normal numbers):
+// Reduces m to [sqrt(2)/2, sqrt(2)], sets u=(m-1)/(m+1) (|u|<=0.1716),
+// and evaluates 2*u*(1 + s/3 + ... + s^9/19) (truncation error < 8e-18 < 0.04 ULP) plus e*ln2.
 inline __m256d Log4Vec(__m256d vx) noexcept {
   const __m256i bits = _mm256_castpd_si256(vx);
   const __m256i e_biased = _mm256_srli_epi64(bits, 52);

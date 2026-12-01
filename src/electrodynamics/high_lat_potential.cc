@@ -39,9 +39,9 @@ HighLatOutput WeimerPotentialModel::Compute(const MagneticGrid& grid,
                                             const HighLatInput& in) {
   const int nmlon = grid.nmlon, nmlat = grid.nmlat;
   const std::size_t nmlonp1 = static_cast<std::size_t>(nmlon + 1);
-  const int nmlat0 = (nmlat + 1) / 2;  // 磁赤道行索引（与 Fortran 一致）
+  const int nmlat0 = (nmlat + 1) / 2;  // Magnetic equator row index (matches Fortran)
 
-  // 至少一个分量非零（与 weimer05 一致）。
+  // At least one component nonzero (matches weimer05).
   double by = in.by_imf, bz = in.bz_imf;
   if (by == 0.0 && bz == 0.0) bz = 0.01;
   const double bt = std::sqrt(by * by + bz * bz);
@@ -54,8 +54,9 @@ HighLatOutput WeimerPotentialModel::Compute(const MagneticGrid& grid,
   HighLatOutput out;
   out.phihm.assign(nmlonp1 * static_cast<std::size_t>(nmlat), 0.0);
 
-  // 每半球：SetModel(epot) 后逐点求电位（kV->V），再由该半球 phihm 极值定
-  // weictpoten（含 0 基准，对应 wei05loc 的 vnx 初值 0）。
+  // Per hemisphere: call SetModel(epot), evaluate potential pointwise (kV->V),
+  // then determine weictpoten from that hemisphere's phihm extrema (including
+  // the 0 baseline, corresponding to vnx initialized to 0 in wei05loc).
   double weictpoten[2] = {0.0, 0.0};
   double byloc = in.by_imf;
   if (byloc > 7.0) byloc = 7.0;
@@ -66,8 +67,9 @@ HighLatOutput WeimerPotentialModel::Compute(const MagneticGrid& grid,
     const double hem = (ih == 0) ? -1.0 : 1.0;  // 0=SH, 1=NH
     model_.SetModel(hem * angl, bt, hem * tilt, in.swvel, in.swden,
                     WeimerQuantity::kEpot);
-    // bndyfitr 必须在这一次 epot 的 SetModel 之后立刻读：后面若再 SetModel
-    // （场向电流）会把它盖掉。wei05loc 用的就是这个值。
+    // bndyfitr must be read immediately after this epot SetModel call: a later
+    // SetModel (for field-aligned current) would overwrite it. wei05loc uses
+    // this value.
     const double crad = model_.bndyfitr() / 2.0;
     const int j1 = (ih == 0) ? 1 : nmlat0 + 1;
     const int j2 = (ih == 0) ? nmlat0 : nmlat;
@@ -101,7 +103,7 @@ HighLatOutput WeimerPotentialModel::Compute(const MagneticGrid& grid,
   }
   out.has_weimer_oval = true;
 
-  // 经度周期点：末列 = 首列。
+  // Longitude periodicity: last column = first column.
   for (int j = 1; j <= nmlat; ++j) {
     const std::size_t base = static_cast<std::size_t>(j - 1) * nmlonp1;
     out.phihm[base + static_cast<std::size_t>(nmlon)] = out.phihm[base];

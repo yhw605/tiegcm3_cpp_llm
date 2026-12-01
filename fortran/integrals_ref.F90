@@ -1,14 +1,19 @@
-! integrals_ref.F90 — pdynamo 场线积分链的自足参考实现（验证 C++ 移植）。
+! integrals_ref.F90 -- Standalone reference implementation of the pdynamo
+! field-line integral chain (for validating the C++ port).
 !
-! fieldline_integrals（pdynamo.F:861-1080）与 complete_integrals
-! （pdynamo.F:1246-1670）逐行照抄，仅做两处替换：
-!   1) 去掉模块/MPI 依赖，所有输入经 bind(C) 注入到同形状数组；
-!   2) 串行化：mp_mageq_jpm1/mp_magpole_2d/mp_mag_foldhem/mp_mag_periodic_f2d
-!      在全局数组上退化为直接索引（下方 *_serial 子程序）。
-! ESMF 的 mag2geo_2d、mage_ucurrent、gather_pdyn/nosocoef 属对外耦合，不进电位解，
-! 故略去。层索引原为 mlev0..mlev1，此处平移为 1..nmlev（纯索引平移，不改数学）。
+! Copied line-by-line from fieldline_integrals (pdynamo.F:861-1080) and
+! complete_integrals (pdynamo.F:1246-1670) with only two substitutions:
+!   1) Removed module/MPI dependencies; all inputs injected via bind(C) into
+!      identically shaped arrays;
+!   2) Serialized: mp_mageq_jpm1/mp_magpole_2d/mp_mag_foldhem/mp_mag_periodic_f2d
+!      reduce to direct indexing on global arrays (*_serial subroutines below).
+! ESMF mag2geo_2d, mage_ucurrent, and gather_pdyn/nosocoef belong to external
+! coupling and do not enter the potential solve, so they are omitted. Level
+! indices originally mlev0..mlev1 are shifted to 1..nmlev (pure index shift,
+! math unchanged).
 !
-! gfortran -fdefault-real-8 -fdefault-double-8：real 为 8 字节，与 real(c_double) 同 kind。
+! gfortran -fdefault-real-8 -fdefault-double-8: real is 8 bytes, matching
+! real(c_double).
 module integrals_ref
   use, intrinsic :: iso_c_binding
   implicit none
@@ -16,7 +21,7 @@ module integrals_ref
 contains
 
 !-----------------------------------------------------------------------
-! 串行等价：feq(1)=f(eq+1), feq(2)=f(eq-1)，并置周期列 nmlonp1=1。
+! Serial equivalent: feq(1)=f(eq+1), feq(2)=f(eq-1), with periodic col nmlonp1=1.
   subroutine eq_jpm1_serial(f,nmlonp1,nmlat,nmlath,feq)
     implicit none
     integer,intent(in) :: nmlonp1,nmlat,nmlath
@@ -32,7 +37,7 @@ contains
   end subroutine eq_jpm1_serial
 
 !-----------------------------------------------------------------------
-! 串行等价：fpole(1)=f(2), fpole(2)=f(3), fpole(3)=f(nmlat-1), fpole(4)=f(nmlat-2)。
+! Serial equivalent: fpole(1)=f(2), fpole(2)=f(3), fpole(3)=f(nmlat-1), fpole(4)=f(nmlat-2).
   subroutine magpole_serial(f,nmlonp1,nmlat,fpole)
     implicit none
     integer,intent(in) :: nmlonp1,nmlat
@@ -48,7 +53,7 @@ contains
   end subroutine magpole_serial
 
 !-----------------------------------------------------------------------
-! fieldline_integrals + complete_integrals 串行主体。
+! Serial body of fieldline_integrals + complete_integrals.
   subroutine integrals_core(nmlat,nmlon,nmlev,r0,re,current_pg,ylatm, &
        ped_mag,hal_mag,adotv1_mag,adotv2_mag,zpot_mag,je1pg_mag,je2pg_mag, &
        sini_mag,adota1_mag,adota2_mag,a1dta2_mag,be3_mag, &
@@ -104,22 +109,23 @@ contains
       do i=1,nmlonp1
         aam(i) = afac/abs(sini_mag(i,j))
       enddo
-! 半径与 sqrt(ra-r)：
+! Radius and sqrt(ra-r):
       do i=1,nmlonp1
         do k=1,nmlev
           rrm(k) = re+zpot_mag(i,j,k)
           rtramrm(k) = max(0.,ra-rrm(k))
           rtramrm(k) = sqrt(rtramrm(k))
         enddo
-! 中点插值：
+! Midpoint interpolation:
         do k=1,nmlev-1
           rrm(k)     = .5*(rrm(k)+rrm(k+1))
           rtramrm(k) = rtramrm(k)-rtramrm(k+1)
           htfunc(k)  = sqrt(ra-.75*rrm(k))/htfac
           htfunc2(k) = htfunc(k)**2
         enddo
-! 积分（注意 rrm(k) 已被中点覆盖，故先存原始再改；此处按 Fortran 原序：
-! 原 pdynamo 分两趟 k 循环，第一趟只改 k 不读改过的 k+1，等价于此就地写法）：
+! Integration (note rrm(k) was overwritten by the midpoint, so save original
+! before modifying; follows Fortran's original order where the first k-loop in
+! pdynamo writes k without reading the modified k+1, equivalent to in-place):
         do k=1,nmlev-1
           rora = min(1.,rrm(k)/ra)
           del = (sqomrra*sqrt(rora)-sqrra*sqrt(1.-rora))/abs(ylatm(j))
@@ -159,7 +165,7 @@ contains
     enddo ! j
 
 ! ---------------- complete_integrals ----------------
-! 缓存 feq_jpm1（fieldline 原值 eq±1，供 rhspde 复用）：
+! Cache feq_jpm1 (fieldline raw values at eq+/-1, reused by rhspde):
     call eq_jpm1_serial(zigm11,nmlonp1,nmlat,nmlath,feq) ; feqall(:,:,1) = feq
     call eq_jpm1_serial(zigm22,nmlonp1,nmlat,nmlath,feq) ; feqall(:,:,2) = feq
     call eq_jpm1_serial(zigmc ,nmlonp1,nmlat,nmlath,feq) ; feqall(:,:,3) = feq
@@ -167,7 +173,7 @@ contains
     call eq_jpm1_serial(rim1  ,nmlonp1,nmlat,nmlath,feq) ; feqall(:,:,5) = feq
     call eq_jpm1_serial(rim2  ,nmlonp1,nmlat,nmlath,feq) ; feqall(:,:,6) = feq
     call eq_jpm1_serial(zigm1 ,nmlonp1,nmlat,nmlath,feq) ; feqall(:,:,7) = feq
-! 赤道边值（feq 取自 fieldline 原值 eq±1）：
+! Equatorial boundary values (feq from fieldline raw values at eq+/-1):
     call eq_jpm1_serial(zigm11,nmlonp1,nmlat,nmlath,feq)
     zigm11(:,nmlath) = .125*(feq(:,1)+feq(:,2))
     call eq_jpm1_serial(zigm22,nmlonp1,nmlat,nmlath,feq)
@@ -182,14 +188,14 @@ contains
     rim2(:,nmlath) = .060*(feq(:,1)+feq(:,2))
     call eq_jpm1_serial(zigm1,nmlonp1,nmlat,nmlath,feq)
     zigm1(:,nmlath) = .060*(feq(:,1)+feq(:,2))
-! Cowling 边界条件：
+! Cowling boundary condition:
     do i=1,nmlonp1
       zigm11(i,nmlath) = zigm11(i,nmlath)+(zigm2(i,nmlath)-zigmc(i,nmlath))* &
           (zigm2(i,nmlath)+zigmc(i,nmlath))/zigm22(i,nmlath)
       rim1(i,nmlath) = rim1(i,nmlath) - (zigm2(i,nmlath)-zigmc(i,nmlath))/ &
           zigm22(i,nmlath)*rim2(i,nmlath)
     enddo
-! corfac 缩放（跳过两极）：
+! corfac scaling (skipping both poles):
     do j=2,nmlat-1
       corfac = rcos0s(j)/dt1dts(j)
       do i=1,nmlonp1
@@ -199,8 +205,8 @@ contains
         rim2(i,j) = rim2(i,j)/rcos0s(j)
       enddo
     enddo
-! 极值（4 阶外推；fpole 取 corfac 之后的场）：
-! 缓存 fpole_jpm2（corfac 之后、极值设置之前，供 rhspde 复用）：
+! Polar values (4th-order extrapolation; fpole uses post-corfac fields):
+! Cache fpole_jpm2 (after corfac, before setting polar values; reused by rhspde):
     call magpole_serial(zigm11,nmlonp1,nmlat,fpole) ; fpoleall(:,:,1) = fpole
     call magpole_serial(zigm22,nmlonp1,nmlat,fpole) ; fpoleall(:,:,2) = fpole
     call magpole_serial(zigmc ,nmlonp1,nmlat,fpole) ; fpoleall(:,:,3) = fpole
@@ -208,7 +214,7 @@ contains
     call magpole_serial(rim1  ,nmlonp1,nmlat,fpole) ; fpoleall(:,:,5) = fpole
     call magpole_serial(rim2  ,nmlonp1,nmlat,fpole) ; fpoleall(:,:,6) = fpole
     call magpole_serial(zigm1 ,nmlonp1,nmlat,fpole) ; fpoleall(:,:,7) = fpole
-    do jp=1,2   ! jp=1 南极, jp=2 北极
+    do jp=1,2   ! jp=1 south pole, jp=2 north pole
       if (jp==1) then
         call magpole_serial(zigm11,nmlonp1,nmlat,fpole)
         val = (4.*sum(fpole(1:nmlon,1))-sum(fpole(1:nmlon,2)))/(3.*float(nmlon))
@@ -263,7 +269,7 @@ contains
         enddo
       endif
     enddo ! jp
-! 折叠南半球到北半球（north += south-conjugate，含赤道 ×2）：
+! Fold southern hemisphere into northern hemisphere (north += south-conjugate, equator x2):
     do j=nmlath,nmlat
       zigm11(:,j) = zigm11(:,j)+zigm11(:,nmlat+1-j)
       zigm22(:,j) = zigm22(:,j)+zigm22(:,nmlat+1-j)
@@ -273,7 +279,7 @@ contains
       rim2(:,j)   = rim2(:,j)  +rim2(:,nmlat+1-j)
       zigm1(:,j)  = zigm1(:,j) +zigm1(:,nmlat+1-j)
     enddo
-! 经度周期列：
+! Longitude periodic column:
     zigm11(nmlonp1,:) = zigm11(1,:)
     zigm22(nmlonp1,:) = zigm22(1,:)
     zigmc(nmlonp1,:)  = zigmc(1,:)
@@ -281,15 +287,15 @@ contains
     rim1(nmlonp1,:)   = rim1(1,:)
     rim2(nmlonp1,:)   = rim2(1,:)
     zigm1(nmlonp1,:)  = zigm1(1,:)
-! 北半球 zigmc 变号：
+! Flip sign of zigmc in the northern hemisphere:
     do j=nmlath,nmlat
       zigmc(:,j) = -zigmc(:,j)
     enddo
   end subroutine integrals_core
 
 !-----------------------------------------------------------------------
-! rhspde（pdynamo.F:1672-1819）串行等价。rim1 经度晕点周期化：
-!   i=0 -> col nmlon；i=nmlonp1+1 -> col 2。feq/fpole 取自 complete_integrals。
+! Serial equivalent of rhspde (pdynamo.F:1672-1819). Periodic longitude halos
+! for rim1: i=0 -> col nmlon; i=nmlonp1+1 -> col 2. feq/fpole from complete_integrals.
   subroutine rhspde_core(nmlat,nmlon,r0,rim1,rim2,feq,fpole, &
        rcos0s,dt1dts,rhs)
     implicit none
@@ -375,8 +381,8 @@ contains
         enddo
       endif
     enddo ! j
-! 乘地球半径的米数。Fortran 源是 rhs*r0*1.e-2，r0 为 cm。
-! 本参考与 C++ 一样把 r0 放在 km，同一米数是 r0*1.e3。
+! Multiply by Earth radius in meters. Fortran source uses rhs*r0*1.e-2 with r0
+! in cm; this reference and C++ store r0 in km, so the same factor is r0*1.e3.
     do j=1,nmlat
       do i=1,nmlonp1
         rhs(i,j) = rhs(i,j)*r0*1.e3
@@ -385,9 +391,9 @@ contains
   end subroutine rhspde_core
 
 !-----------------------------------------------------------------------
-! bind(C) 包装：扁平缓冲（C++ 行主序）↔ 列主序转置。
-! 3D 场行主序 [(j-1)*nmlonp1+(i-1)]*nmlev+(k-1)；2D [(j-1)*nmlonp1+(i-1)]；
-! 赤道 [(i-1)*nmlev+(k-1)]；1D [j-1]。
+! bind(C) wrapper: transposes flat buffers (C++ row-major) <-> column-major.
+! 3D fields row-major [(j-1)*nmlonp1+(i-1)]*nmlev+(k-1); 2D [(j-1)*nmlonp1+(i-1)];
+! equator [(i-1)*nmlev+(k-1)]; 1D [j-1].
   subroutine tiegcm_integrals_run(cnmlat,cnmlon,cnmlev,cr0,cre,current_pg, &
        cylatm, &
        cped,cper,cadotv1,cadotv2,czpot,cje1,cje2, &
@@ -485,7 +491,7 @@ contains
         czigm1(ix)  = zigm1(i,j)
       enddo
     enddo
-! feq_jpm1：[((i-1)*2+(b-1))*7+(f-1)]；fpole_jpm2：[((i-1)*4+(b-1))*7+(f-1)]
+! feq_jpm1: [((i-1)*2+(b-1))*7+(f-1)]; fpole_jpm2: [((i-1)*4+(b-1))*7+(f-1)]
     do n=1,7
       do b=1,2
         do i=1,nmlonp1
@@ -501,8 +507,8 @@ contains
   end subroutine tiegcm_integrals_run
 
 !-----------------------------------------------------------------------
-! bind(C)：rhspde + gather_pdyn 的 rhs_glb 重排。
-! rim1/rim2/feq/fpole 行主序扁平输入，crhs_nhem/crhs_glb 行主序输出。
+! bind(C): rhspde + gather_pdyn reordering to rhs_glb.
+! rim1/rim2/feq/fpole flat row-major inputs, crhs_nhem/crhs_glb row-major outputs.
   subroutine tiegcm_rhspde(cnmlat,cnmlon,cr0,crim1,crim2,cfeq,cfpole, &
        crcos0s,cdt1dts,crhs_nhem,crhs_glb) bind(C)
     integer(c_int),value,intent(in) :: cnmlat,cnmlon
@@ -546,13 +552,13 @@ contains
     call rhspde_core(nmlat,nmlon,cr0,rim1,rim2,feq,fpole, &
        rcos0s,dt1dts,rhs)
 
-! rhs_nhem 输出（行主序）：
+! rhs_nhem output (row-major):
     do j=1,nmlat
       do i=1,nmlonp1
         crhs_nhem((j-1)*nmlonp1+(i-1)+1) = rhs(i,j)
       enddo
     enddo
-! gather_pdyn 重排到 rhs_glb（装配网格序）：
+! gather_pdyn reordering into rhs_glb (assembly grid order):
     crhs_glb(1:nmlonp1*nmlat) = 0.
     do j=1,nmlat
       if (j==nmlat) then

@@ -1,8 +1,10 @@
-// WP3-3/WP3-4a 的成本计量：同一份源场、np=1，把「中性温度整步」「qinite 全部纬带」
-// 「elden 全框」「oplus 一整步（十个子步）」放在同一台机器上量，回答接上化学与
-// O+ 之后单步贵了多少。
+// WP3-3/WP3-4a cost breakdown: on the same source fields at np=1, measure
+// "full neutral temperature step", "qinite across all latitude bands",
+// "full-domain elden", and "full oplus step (ten substeps)" on the same machine
+// to answer how much more expensive a single step is with chemistry and O+.
 //
-// 它故意不是 ctest 用例：计时随机器负载漂移，写成断言就会 flaky。跑法（仓库根）
+// Intentionally not a ctest case: timings drift with machine load and assertions
+// would be flaky. Run from repo root:
 //   ./cpp/build/tests/tiegcm_bench_step runs/oneday/tiegcm_1day.json
 #include <mpi.h>
 
@@ -72,10 +74,11 @@ int main(int argc, char** argv) {
       tiegcm::SourceBoundaries{&work.tlbc, &work.ulbc, &work.vlbc,
                                &work.tlbc_nm, &work.ulbc_nm, &work.vlbc_nm});
   if (!read) return fail(read.error().c_str());
-  // 与 test_temperature 的 fixture 同一件事：这个基准不跑 forcing 层的
-  // tuvz_lbc，所以本步的新边界先用源历史里的 tlbc 顶上。少了这一步，t_lbc 是
-  // 0，chapman 的 rtrp=sqrt(rp·γ/ti) 变 inf，再乘大天顶角渐近式的 0 就是
-  // NaN（20 号文档 §6.10 那条潜伏三个 WP 的缺陷）。
+  // Same as the test_temperature fixture: this benchmark does not run tuvz_lbc
+  // from the forcing layer, so populate the current step's new boundary with
+  // tlbc from the source history. Without this, t_lbc is 0, chapman's
+  // rtrp=sqrt(rp*gamma/ti) becomes inf, and multiplying by 0 in the large-zenith
+  // asymptotic branch produces NaN (the bug in doc 20 §6.10 that hid across three WPs).
   for (int j = domain->Lat0(); j <= domain->Lat1(); ++j) {
     for (int i = domain->Lon0(); i <= domain->Lon1(); ++i) {
       work.t_lbc(i, j) = work.tlbc(i, j);
@@ -93,8 +96,8 @@ int main(int argc, char** argv) {
         input.source.start.day, seconds, input.forcing.f107,
         input.forcing.f107a, &state, &work, nullptr, input.duff);
   };
-  // qinite 是逐纬调用的（dynamics.F:247-260 的 lat 循环就在它外面），这里把
-  // 一圈纬带计成一次，与 elden 的「整个次域一次」同口径。
+  // qinite is called per latitude (the lat loop in dynamics.F:247-260 wraps it);
+  // here one full latitude loop counts as one call, matching elden's "entire subdomain once".
   auto qinite_once = [&]() {
     for (int j = domain->Lat0(); j <= domain->Lat1(); ++j) {
       tiegcm::Qinite(constants, state, state.itp, 1, nlev, domain->Lon0(),
@@ -106,9 +109,9 @@ int main(int argc, char** argv) {
                                  domain->Lon1(), domain->Lat0(), domain->Lat1(),
                                  &state);
   };
-  // oplus 的编排前置件：整网格的磁场样本（driver 的 SampleOplusMagnetic，与
-  // AdvanceDynamics 用的是同一份形状）与生产同款的全局环滤波回调。工作区单独一
-  // 份，免得与温度步共用。
+  // Prerequisites for oplus orchestration: full-grid magnetic field sample
+  // (SampleOplusMagnetic from driver, same shape used by AdvanceDynamics) and
+  // production global ring-filter callback. Separate workspace to avoid sharing with temperature step.
   const auto& magnetic_field =
       tiegcm::testing::CachedMagField(input.grid, 2002.0 + 81.0 / 366.0);
   if (!magnetic_field) return fail(magnetic_field.error().c_str());
@@ -124,15 +127,16 @@ int main(int argc, char** argv) {
     tiegcm::AdvanceOplus(oplus_env, oplus_field, op_filter, work,
                          &oplus_scratch, &state);
   };
-  // prep_oplus 在子循环之外只跑一次（oplus.F:82-88），单独量它才知道「十个子步」
-  // 里系数冻结省下了多少。
+  // prep_oplus runs once outside the substep loop (oplus.F:82-88); timing it
+  // separately shows how much coefficient freezing saves across "ten substeps".
   auto prep_once = [&]() {
     tiegcm::PrepOplus(oplus_env, oplus_field, work, &oplus_scratch, &state);
   };
 
-  // 发电机链：OpenDynamo 建路由，SolveDynamo 每步做「收集→重网格→求解→写回」。
-  // 状态固定，重复调用等价于同一套输入的稳态成本；第一次还会填静态二维缓存，
-  // 单独量它，稳态值（其余 kReps 次）才是每步真实成本。
+  // Dynamo chain: OpenDynamo builds routes; SolveDynamo does "gather -> regrid -> solve -> write-back"
+  // per step. With fixed state, repeated calls measure steady-state cost for the same input; the
+  // first call also populates static 2D caches, so time it separately while the steady-state value
+  // (remaining kReps calls) gives the true per-step cost.
   tiegcm::ApexFortranBackend apex;
   if (input.magnetic.has_value() && !input.magnetic->igrf_coeffs.empty()) {
     auto igrf = apex.UseIgrfFile(input.magnetic->igrf_coeffs);
@@ -166,7 +170,7 @@ int main(int argc, char** argv) {
     }
   };
 
-  // 预热：页缓存、MKL 与 netCDF 的首次加载都不该记进任何一段。
+  // Warmup: exclude page-cache, MKL, and NetCDF first-load overhead from all timed sections.
   for (int r = 0; r < 2; ++r) {
     if (!step_once()) return fail("预热温度步失败");
     qinite_once();
@@ -175,7 +179,7 @@ int main(int argc, char** argv) {
   }
 
   const Clock::time_point dcold0 = Clock::now();
-  // 发电机右端要 ped/hall（lamdas 的产物）；基准不跑整步，这里先按源场算一次。
+  // Dynamo RHS needs ped/hall (outputs of lamdas); the benchmark does not run a full step, so compute once from source fields.
   tiegcm::ComputeIonDrag(input.grid, state, state.itp, domain->Lon0(),
                          domain->Lon1(), domain->Lat0(), domain->Lat1(),
                          *magnetic_field, input.ionosphere.colfac, &state);

@@ -8,36 +8,43 @@
 
 namespace tiegcm {
 
-// pdynamo 场线积分链（`pdynamo.F` 的 fieldline_integrals + complete_integrals）。
+// pdynamo field-line integration chain (fieldline_integrals + complete_integrals
+// from `pdynamo.F`).
 //
-// 输入是已重网格到磁坐标的 3D/2D 场（`dynamo_inputs`/`magdyn`/`lamdas` 的产物，
-// 对应检查点 8e/8f），输出是喂给 8i-1 `AssembleDynamoCoefficients` 的
-// zigm11/zigm22/zigmc/zigm2（以及供 8i-4 rhspde 用的 rim1/rim2、供 MAGE 耦合
-// 的 zigm1），全部在全磁网格 (nmlonp1 × nmlat) 上、已折叠到北半球并周期化。
+// Inputs are 3D/2D fields already regridded onto magnetic coordinates (outputs of
+// `dynamo_inputs`/`magdyn`/`lamdas`, corresponding to checkpoints 8e/8f); outputs
+// are zigm11/zigm22/zigmc/zigm2 fed to 8i-1 `AssembleDynamoCoefficients` (plus
+// rim1/rim2 for 8i-4 rhspde and zigm1 for MAGE coupling), all on the full
+// magnetic grid (nmlonp1 x nmlat), folded onto the northern hemisphere and periodic.
 //
-// 本移植为**串行/全局**形式：原 Fortran 用 MPI 把磁网格分到各子域，
-// `mp_mageq_jpm1`/`mp_magpole_2d`/`mp_mag_foldhem`/`mp_mag_periodic_f2d` 只是
-// 跨子域的取数/折叠/周期填充；在全局数组上它们退化为直接索引（见 .cc）。
-// mage_ucurrent 与 mag2geo_2d 不进电位解。电流在 current_density 的
-// MageNeutralCurrent，地理三场由 dynamo_driver 用现成的磁→地理路由写出。
+// This port is in **serial/global** form: original Fortran distributes the
+// magnetic grid across MPI subdomains, where `mp_mageq_jpm1`/`mp_magpole_2d`/
+// `mp_mag_foldhem`/`mp_mag_periodic_f2d` simply fetch/fold/wrap across
+// subdomains; on global arrays they reduce to direct indexing (see .cc).
+// mage_ucurrent and mag2geo_2d do not enter the potential solve. Currents are
+// handled by MageNeutralCurrent in current_density, and the three geographic
+// fields are written out by dynamo_driver using the existing mag->geo route.
 //
-// 索引约定：1-based i=1..nmlonp1（经度，第 nmlonp1 列 = 第 1 列周期）、
-// j=1..nmlat（j=1 南极、j=nmlath=(nmlat+1)/2 磁赤道、j=nmlat 北极）、
-// k=1..nmlev（自 mlev0 起的层）。
+// Indexing convention: 1-based i=1..nmlonp1 (longitude, col nmlonp1 = col 1
+// periodic), j=1..nmlat (j=1 south pole, j=nmlath=(nmlat+1)/2 magnetic equator,
+// j=nmlat north pole), k=1..nmlev (levels starting from mlev0).
 
-// 磁纬行窗口：np>1 时七个三维磁场量与 `zpot_mag` 只持有本 rank 真会读的那几行，
-// 而不是整域 97 行——整域那份每步要 memset/缺页 27.8 MB，实测每 rank 0.02 秒
-// （20 号 §6.61 的 `x_scatter`）。窗口 = 磁纬带 `[j_first, j_first+j_band-1]`，
-// 赤道行落在带外时作为末行附加（`eq_slot`）。默认构造是**整域恒等**（串行与单测）。
+// Magnetic-latitude row window: when np>1, the seven 3D magnetic fields and
+// `zpot_mag` hold only the rows this rank actually reads instead of all 97
+// rows -- a full-domain copy incurs 27.8 MB of memset/page faults per step,
+// measured at 0.02 s per rank (`x_scatter` in doc 20, sec 6.61). Window =
+// magnetic latitude band `[j_first, j_first+j_band-1]`, with the equatorial
+// row appended as the last row (`eq_slot`) when it falls outside the band.
+// Default construction is **full-domain identity** (serial and unit tests).
 struct MagWindow {
-  int j_first = 0;   // 0 = 整域恒等
-  int j_band = 0;    // 带内行数
-  int eq_slot = -1;  // 带外赤道行的行号；-1 = 赤道行在带内（或不适用）
+  int j_first = 0;   // 0 = full-domain identity
+  int j_band = 0;    // number of rows in band
+  int eq_slot = -1;  // row index of out-of-band equatorial row; -1 = in-band (or N/A)
 
   [[nodiscard]] int rows() const {
     return j_first == 0 ? 0 : j_band + (eq_slot >= 0 ? 1 : 0);
   }
-  // j（1 起）在窗口里的行号（0 起）。带外的赤道行走 eq_slot。
+  // Row index (0-based) in the window for 1-based j. Out-of-band equator uses eq_slot.
   [[nodiscard]] int slot(const int j, const int jeq) const {
     if (j_first == 0) return j - 1;
     if (eq_slot >= 0 && j == jeq) return eq_slot;
@@ -45,36 +52,37 @@ struct MagWindow {
   }
 };
 
-// fieldline_integrals + complete_integrals 的全部输入。
+// All inputs to fieldline_integrals + complete_integrals.
 struct DynamoIntegralInput {
   int nmlat = 0;            // 3*2^nres+1
   int nmlon = 0;            // 5*2^(nres-1)
-  int nmlev = 0;            // 层数 = mlev1-mlev0+1（>=2）
-  double r0 = 0.0;          // R_E + h0（参考高度处的磁半径，km）
-  double re = 0.0;          // 地球半径（km）
-  bool current_pg = false;  // 是否叠加压强梯度电流 je1pg/je2pg
+  int nmlev = 0;            // number of levels = mlev1-mlev0+1 (>=2)
+  double r0 = 0.0;          // R_E + h0 (magnetic radius at reference height, km)
+  double re = 0.0;          // Earth radius (km)
+  bool current_pg = false;  // whether to add pressure-gradient currents je1pg/je2pg
 
-  std::vector<double> ylatm;  // nmlat：磁纬（rad）
+  std::vector<double> ylatm;  // nmlat: magnetic latitude (rad)
 
-  // 3D 磁场量，行主序 [(slot(j)-1... 见 mag_window)*nmlonp1+(i-1)]*nmlev + (k-1)：
-  // 行号由 `mag_window` 给出，默认整域恒等，np>1 时只带本 rank 要读的那几行。
+  // 3D magnetic fields, row-major [(slot(j)-1... see mag_window)*nmlonp1+(i-1)]*nmlev + (k-1):
+  // row index is given by `mag_window`, defaulting to full-domain identity, and
+  // holding only the rows read by this rank when np>1.
   MagWindow mag_window;
-  std::vector<double> ped_mag;     // σ_p
-  std::vector<double> hal_mag;     // σ_h
-  std::vector<double> adotv1_mag;  // u_e1（东向风×B 项）
+  std::vector<double> ped_mag;     // sigma_p
+  std::vector<double> hal_mag;     // sigma_h
+  std::vector<double> adotv1_mag;  // u_e1 (eastward wind x B term)
   std::vector<double> adotv2_mag;  // u_e2
-  std::vector<double> zpot_mag;    // 位势高度（rrm = re + zpot_mag）
-  std::vector<double> je1pg_mag;   // 压强梯度电流（current_pg 时用）
+  std::vector<double> zpot_mag;    // geopotential height (rrm = re + zpot_mag)
+  std::vector<double> je1pg_mag;   // pressure-gradient current (used when current_pg)
   std::vector<double> je2pg_mag;
 
-  // 2D 磁几何量，行主序 (j-1)*nmlonp1+(i-1)。
+  // 2D magnetic geometry, row-major (j-1)*nmlonp1+(i-1).
   std::vector<double> sini_mag;    // sin I_m
-  std::vector<double> adota1_mag;  // d_1^2/D 因子
-  std::vector<double> adota2_mag;  // d_2^2/D 因子
-  std::vector<double> a1dta2_mag;  // d_1*d_2/D 因子
+  std::vector<double> adota1_mag;  // d_1^2/D factor
+  std::vector<double> adota2_mag;  // d_2^2/D factor
+  std::vector<double> a1dta2_mag;  // d_1*d_2/D factor
   std::vector<double> be3_mag;     // B_e3
 
-  // 磁赤道值，行主序 (i-1)*nmlev+(k-1)。
+  // Magnetic equator values, row-major (i-1)*nmlev+(k-1).
   std::vector<double> ped_meq;
   std::vector<double> hal_meq;
   std::vector<double> adotv1_meq;
@@ -82,50 +90,57 @@ struct DynamoIntegralInput {
   std::vector<double> je1pg_meq;
   std::vector<double> je2pg_meq;
 
-  // complete_integrals 的 corfac 缩放系数（consdyn，检查点 8d/8e），nmlat。
+  // corfac scaling coefficients for complete_integrals (consdyn, checkpoints 8d/8e), length nmlat.
   std::vector<double> rcos0s;  // cos(theta_0)/cos(theta_a)
   std::vector<double> dt1dts;  // d theta_1 / d theta_s
 };
 
-// 七个 2D 场，均 (nmlonp1 × nmlat) 行主序 [(j-1)*nmlonp1+(i-1)]。
+// Seven 2D fields, each (nmlonp1 x nmlat) row-major [(j-1)*nmlonp1+(i-1)].
 struct DynamoIntegralFields {
-  std::vector<double> zigm11;  // Σ_φφ/|sin I_m|
-  std::vector<double> zigm22;  // Σ_λλ·|sin I_m|
-  std::vector<double> zigmc;   // Σ_c
-  std::vector<double> zigm2;   // Σ_h
-  std::vector<double> rim1;    // K_(m φ)^D/|sin I_m|
-  std::vector<double> rim2;    // ±K_(m λ)^D
-  std::vector<double> zigm1;   // int σ_p ds（MAGE 耦合用）
+  std::vector<double> zigm11;  // Sigma_phiphi / |sin I_m|
+  std::vector<double> zigm22;  // Sigma_lambdalambda * |sin I_m|
+  std::vector<double> zigmc;   // Sigma_c
+  std::vector<double> zigm2;   // Sigma_h
+  std::vector<double> rim1;    // K_(m phi)^D / |sin I_m|
+  std::vector<double> rim2;    // +-K_(m lambda)^D
+  std::vector<double> zigm1;   // int sigma_p ds (for MAGE coupling)
 
-  // complete_integrals 缓存的两组取数（rhspde 复用，对应 pdynamo 模块数组
-  // feq_jpm1/fpole_jpm2）。字段序 f=1..7 同上（zigm11,zigm22,zigmc,zigm2,
-  // rim1,rim2,zigm1）。
-  // feq_jpm1：nmlonp1*2*7，[((i-1)*2+(b-1))*7+(f-1)]；b=1 磁赤道+1、b=2 赤道-1
-  //   （fieldline 原值，未经 corfac/折叠）；列 nmlonp1 = 列 1（周期）。
+  // Two sets of values cached by complete_integrals (reused by rhspde,
+  // corresponding to pdynamo module arrays feq_jpm1/fpole_jpm2). Field order
+  // f=1..7 is as above (zigm11, zigm22, zigmc, zigm2, rim1, rim2, zigm1).
+  // feq_jpm1: nmlonp1*2*7, [((i-1)*2+(b-1))*7+(f-1)]; b=1 mag equator+1,
+  //   b=2 equator-1 (raw fieldline values before corfac/folding); col nmlonp1 = col 1 (periodic).
   std::vector<double> feq_jpm1;
-  // fpole_jpm2：nmlonp1*4*7，[((i-1)*4+(b-1))*7+(f-1)]；b=1:j2、2:j3、
-  //   3:j(nmlat-1)、4:j(nmlat-2)（corfac 缩放之后取）。
+  // fpole_jpm2: nmlonp1*4*7, [((i-1)*4+(b-1))*7+(f-1)]; b=1:j2, 2:j3,
+  //   3:j(nmlat-1), 4:j(nmlat-2) (sampled after corfac scaling).
   std::vector<double> fpole_jpm2;
 };
 
-// 沿场线积分（每半球逐纬），再做赤道/极值补齐、corfac 缩放、南北折叠、周期化、
-// 北半球 zigmc 变号。失败返回错误串（尺寸不符等）。
-// before_fold 非空时，在南北折叠之前把七个二维场拷出去。current.F90 的
-// noso_coef 读的就是这一份（pdynamo.F:1613 的 gather 在 foldhem 之前）。
+// Integrate along field lines (per hemisphere, per latitude), then fill
+// equator/pole values, apply corfac scaling, fold N/S hemispheres, enforce
+// periodicity, and flip sign of northern-hemisphere zigmc. Returns error string
+// on failure (e.g., dimension mismatch).
+// When before_fold is non-null, copies the seven 2D fields out before N/S
+// folding. noso_coef in current.F90 reads this copy (the gather at
+// pdynamo.F:1613 occurs before foldhem).
 [[nodiscard]] std::expected<DynamoIntegralFields, std::string>
 DynamoFieldlineIntegrals(const DynamoIntegralInput& in,
                          DynamoIntegralFields* before_fold = nullptr);
 
-// 逐磁纬列的 fieldline 累加段，只写 jb..je（含端点）那些行的 7 份二维数组
-// （zigm11/zigm22/zigmc/zigm2/zigm1/rim1/rim2），其余格子保持调用方写入的原值。
-// 带与带之间没有依赖，所以 np>1 时每个 rank 只累加自己那条磁纬带，原始结果再用一次
-// Allgatherv 拼回（一份是 nmlonp1×nmlat，约 63 KB）。**不含** complete_integrals 的
-// 磁纬带的划分：size 个 rank 分 nmlat 行，rank 拿 [j_first, j_last]（含端点）。
-// 两处必须用同一份算法——PrepareDynamoInputs 按它决定「把哪个带的重网格结果发给谁」，
-// DynamoFieldlineIntegrals 按它决定自己累加哪几行。size<=1 时是整域。
+// Per-magnetic-latitude fieldline accumulation segment: writes only rows jb..je
+// (inclusive) of the 7 2D arrays (zigm11/zigm22/zigmc/zigm2/zigm1/rim1/rim2),
+// leaving all other cells untouched as provided by the caller. Bands are
+// independent, so when np>1 each rank accumulates only its own magnetic
+// latitude band and gathers the raw results via a single Allgatherv (~63 KB per
+// array). **Excludes** the partitioning of complete_integrals' magnetic
+// latitude band: `size` ranks split `nmlat` rows, each taking [j_first, j_last]
+// (inclusive). Both places must use the exact same partitioning --
+// PrepareDynamoInputs uses it to decide which rank receives each band's
+// regridded fields, and DynamoFieldlineIntegrals uses it to decide which rows
+// to accumulate. Full domain when size<=1.
 struct DynamoMagBand {
   int j_first = 1;
-  int j_last = 0;  // 0 表示到 nmlat（整域）
+  int j_last = 0;  // 0 means up to nmlat (full domain)
 };
 
 [[nodiscard]] inline DynamoMagBand DynamoMagBandFor(const int size,
@@ -147,28 +162,32 @@ struct DynamoMagBand {
   return b;
 }
 
-// 赤道/两极折叠——那一段要整域的行，拼回之后再由各 rank 自己跑一遍。
+// Equator/pole folding -- that stage needs full-domain rows, so each rank runs
+// it locally after gathering.
 void DynamoFieldlineRawBand(const DynamoIntegralInput& in, int jb, int je,
                             DynamoIntegralFields* out);
 
-// rhspde（pdynamo.F:1672-1819）：由 rim1/rim2 及缓存取数算 PDE 右端 rhs。
+// rhspde (pdynamo.F:1672-1819): compute PDE right-hand side rhs from rim1/rim2
+// and cached boundary samples.
 struct DynamoRhsInput {
   int nmlat = 0, nmlon = 0;
-  double r0 = 0.0;  // R_E + h0（km）；rhs 末尾乘 r0*1e3（km 换成米）
-  std::vector<double> rim1, rim2;      // (nmlonp1 × nmlat) 折叠后终值
+  double r0 = 0.0;  // R_E + h0 (km); rhs is multiplied by r0*1e3 at the end (km -> m)
+  std::vector<double> rim1, rim2;      // (nmlonp1 x nmlat) final values after folding
   std::vector<double> feq_jpm1;        // nmlonp1*2*7
   std::vector<double> fpole_jpm2;      // nmlonp1*4*7
-  std::vector<double> rcos0s, dt1dts;  // nmlat（consdyn）
+  std::vector<double> rcos0s, dt1dts;  // nmlat (consdyn)
 };
 
-// 返回 rhs_nhem：(nmlonp1 × nmlat) 行主序，北半球（j>=jlateq）有值、南半球为 0
-// （与 pdynamo rhspde 的 nhem 索引约定一致）。失败返回错误串。
+// Returns rhs_nhem: (nmlonp1 x nmlat) row-major, populated in the northern
+// hemisphere (j>=jlateq) and 0 in the southern hemisphere (matching pdynamo
+// rhspde's nhem indexing convention). Returns error string on failure.
 [[nodiscard]] std::expected<std::vector<double>, std::string> DynamoRhs(
     const DynamoRhsInput& in);
 
-// gather_pdyn（pdynamo.F:1863-1885）的 rhs 转移：把 nhem 索引的 rhs_nhem 重排到
-// 南半球索引的 rhs_glb（即装配网格序：行 1=磁赤道 … 行 nmlat0=北极，其余为 0）。
-// 这正是 8i-1 AssembleDynamoCoefficients 读取的 rhs_glb 布局。
+// rhs transfer from gather_pdyn (pdynamo.F:1863-1885): reorder nhem-indexed
+// rhs_nhem into SH-indexed rhs_glb (assembled grid order: row 1 = magnetic
+// equator ... row nmlat0 = north pole, remainder 0). This is the exact rhs_glb
+// layout read by 8i-1 AssembleDynamoCoefficients.
 [[nodiscard]] std::vector<double> RhsNhemToGlb(
     const std::vector<double>& rhs_nhem, int nmlat, int nmlon);
 

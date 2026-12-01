@@ -11,77 +11,94 @@
 
 namespace tiegcm {
 
-// pdynamo 的 `pthreed`（pdynamo.F:1990-2529）——由 2D 电位 phim2d 沿场线垂直
-// 插值出 3D 电场。串行/全局形式：原 `mp_mag_jslot`（跨子域取所需纬度）在全局数组
-// 上退化为直接索引（jslot∈[1,nmlat-1]、jslot+1∈[2,nmlat] 恒在域内），
-// `mp_magpoles`/`mp_mag_halos`/`mp_mag_periodic_f2d` 退化为极值/周期直接取数。
+// `pthreed` from pdynamo (pdynamo.F:1990-2529) -- vertically interpolates the 3D
+// electric field along field lines from the 2D potential `phim2d`.
+// Serial/global form: on the global array, `mp_mag_jslot` (fetching required
+// latitudes across subdomains) reduces to direct indexing (jslot in [1, nmlat-1],
+// jslot+1 in [2, nmlat] are always in-domain), and
+// `mp_magpoles`/`mp_mag_halos`/`mp_mag_periodic_f2d` reduce to direct pole/periodic
+// array reads.
 //
-// 步骤：
-//   1) 2D 电场 ed1/ed2/ephi/elam（调用 DynamoEField2D，pthreed:2056-2196）；
-//   2) 对每个 (i,j,k)（j=2..nmlat-1、i=1..nmlon）由 zpotm3d 求足点磁纬
-//      thetam=acos(sqrt((re+zpot0)/(re+zpotk))*cos λm)，经 table(:,2) 反查 θ0，
-//      定位到 ylatm 网格行 jslot 与权重 qslot，在**固定经度**（pslot=0、islot=i）
-//      对 phim2d/ed1/ed2/ephi/elam 做纬度线性插值，得 phim3d/ed13d/ed23d/
-//      ephi3d/elam3d；elam3d 再乘 fac_elam=tan(λm)/tan(thetam*sym)；
-//   3) 极点：phim3d 取经向均值 phims/phimn，ed13d/ed23d/ephi3d 取 2D 极值，
-//      elam3d(南)=ed2*r0m、elam3d(北)=-ed2*r0m；
-//   4) emz3d=-(phim3d(k+1)-phim3d(k-1))（k=2..nmlev-1），顶/底层复制邻层；
-//   5) 经度周期：列 nmlonp1 = 列 1。
+// Steps:
+//   1) 2D electric field ed1/ed2/ephi/elam (calls DynamoEField2D, pthreed:2056-2196);
+//   2) For each (i,j,k) (j=2..nmlat-1, i=1..nmlon), compute the footpoint magnetic
+//      latitude from zpotm3d: thetam = acos(sqrt((re+zpot0)/(re+zpotk))*cos(lam_m)),
+//      invert table(:,2) for theta0, locate ylatm grid row jslot and weight qslot,
+//      and linearly interpolate phim2d/ed1/ed2/ephi/elam in latitude at **fixed
+//      longitude** (pslot=0, islot=i) to get phim3d/ed13d/ed23d/ephi3d/elam3d;
+//      then scale elam3d by fac_elam = tan(lam_m)/tan(thetam*sym);
+//   3) Poles: phim3d takes the zonal mean phims/phimn; ed13d/ed23d/ephi3d take
+//      2D pole values; elam3d(south) = ed2*r0m, elam3d(north) = -ed2*r0m;
+//   4) emz3d = -(phim3d(k+1)-phim3d(k-1)) (k=2..nmlev-1), with top/bottom levels
+//      copied from adjacent levels;
+//   5) Longitudinal periodicity: column nmlonp1 = column 1.
 //
-// 索引约定同 DynamoEField*：i=1..nmlonp1、j=1..nmlat（1 南极、nmlath 赤道、
-// nmlat 北极）、k=1..nmlev（1 = mlev0 参考底层）。2D 行主序
-// [(j-1)*nmlonp1+(i-1)]；3D [((j-1)*nmlonp1+(i-1))*nmlev+(k-1)]。
-// ESMF mag2geo_3d 与地理 ex/ey/ez 输出属对外耦合，按取舍不实现。
+// Indexing convention matches DynamoEField*: i=1..nmlonp1, j=1..nmlat (1 = south
+// pole, nmlath = equator, nmlat = north pole), k=1..nmlev (1 = mlev0 reference
+// base level). 2D row-major [(j-1)*nmlonp1+(i-1)];
+// 3D [((j-1)*nmlonp1+(i-1))*nmlev+(k-1)].
+// ESMF mag2geo_3d and geographic ex/ey/ez outputs belong to external coupling and
+// are intentionally omitted.
 
 struct PthreedInput {
   int nmlat = 0, nmlon = 0, nmlev = 0;
-  double re = 0.0;             // 地球半径（与 zpotm3d 同单位）
-  double r0 = 0.0;             // R_E+h0；极elam3d 乘 r0*1e-2
-  std::vector<double> phim2d;  // (nmlonp1 × nmlat) 行主序，列 nmlonp1=列 1
+  double re = 0.0;             // Earth radius (same units as zpotm3d)
+  double r0 = 0.0;             // R_E+h0; polar elam3d multiplied by r0*1e-2
+  std::vector<double> phim2d;  // (nmlonp1 x nmlat) row-major, col nmlonp1 = col 1
   std::vector<double>
-      zpotm3d;  // 见 zpot_window：默认整域 (nmlonp1×nmlat×nmlev)
-  // 生产路径上 zpot 由 `PrepareDynamoInputs` 按磁纬窗口交付，这里就是那份窗口；
-  // 空窗口 = 整域恒等（串行与单测）。
+      zpotm3d;  // See zpot_window: defaults to full domain (nmlonp1 x nmlat x nmlev)
+  // On the production path, zpot is delivered by `PrepareDynamoInputs` per
+  // magnetic-latitude window, stored here; empty window = full-domain identity
+  // (serial and unit tests).
   MagWindow zpot_window;
-  std::vector<double> ylatm;   // nmlat（弧度）
+  std::vector<double> ylatm;   // nmlat (radians)
   std::vector<double> dt0dts;  // nmlat
   std::vector<double> dt1dts;  // nmlat
   std::vector<double> rcos0s;  // nmlat
-  std::vector<double> table2;  // 91：consdyn table(:,2)
+  std::vector<double> table2;  // 91: consdyn table(:,2)
 };
-// `phim3d` 是生产链唯一有人读的输出。其余五场三维量与那四场 2D 电场只是 Fortran
-// `pthreed` 的同名量：串行口 `DynamoPthreed` 全部产出（逐场对拍用），分布式口
-// `DynamoPthreedDistributed` 一律留**空**——判据就是 `ed13d.empty()`（20 号 §6.99）。
+// `phim3d` is the only output read on the production chain. The other five 3D
+// fields and four 2D electric fields are only the namesake outputs of Fortran
+// `pthreed`: the serial entry `DynamoPthreed` produces all of them (for
+// field-by-field comparison), while the distributed entry
+// `DynamoPthreedDistributed` leaves them **empty** -- tested by `ed13d.empty()`.
 struct PthreedOutput {
   std::vector<double> phim3d, ed13d, ed23d, ephi3d, elam3d,
-      emz3d;                                 // 各 (nmlonp1 × nmlat × nmlev)
-  std::vector<double> ed1, ed2, ephi, elam;  // 各 (nmlonp1 × nmlat) 2D 电场
-  std::span<const double> phim3d_view;       // 非空时直指共享窗口，省去整场拷贝
+      emz3d;                                 // Each (nmlonp1 x nmlat x nmlev)
+  std::vector<double> ed1, ed2, ephi, elam;  // Each (nmlonp1 x nmlat) 2D E-field
+  std::span<const double> phim3d_view;       // When non-empty, points directly to shared window to avoid full-field copy
 };
 [[nodiscard]] std::expected<PthreedOutput, std::string> DynamoPthreed(
     const PthreedInput& in);
 
-// 第 2 段按磁纬分给各 rank；拼回只拼 `phim3d`——生产路径上六个三维输出有读者的只有它
-// （电位写模型层、以及 `DynamoEField3D` 现算地理电场那三路），所以分布式口连算都不算
-// 其余五场。
-// 每个格子的表达式与串行版相同，结果逐位一致；np=1 时退化为串行。
-// 带用的是**整条链共用的那一条** `DynamoMagBandFor`（整域 1..nmlat 均分）：本段只读
-// 同列的 zpot（`jslot`/`jslot+1` 取的是二维量，每个 rank 整域持有），所以带一致才能
-// 让 `PrepareDynamoInputs` 的窗口交付正好覆盖它要读的行。
-// （原先它自己按内部行 2..nmlat-1 均分，与积分那条带不同——把交付表照积分带发时
-// np16 的 POTEN 差到峰值的 6.4%，21 号第 1 节、20 号 §6.61。）
-// keep_electric 为真时照串行口把 ed13d/ed23d 留在每个秩的本带上，再按 phim3d
-// 同一条带拼回整域。默认仍留空（20 号 §6.99）。
+// Step 2 is split across ranks by magnetic latitude; only `phim3d` is gathered
+// back -- of the six 3D outputs on the production path, it is the only one with
+// readers (potential written to model levels, and `DynamoEField3D` recomputes
+// geographic E-field from it), so the distributed entry skips computing the
+// other five fields altogether.
+// Every grid point uses the same expression as the serial version and matches
+// bit-for-bit; degenerates to serial when np=1.
+// Uses the **chain-wide shared** band `DynamoMagBandFor` (even split over
+// 1..nmlat): this step only reads same-column zpot (`jslot`/`jslot+1` index 2D
+// fields held globally on each rank), so matching bands ensure the window
+// delivered by `PrepareDynamoInputs` covers exactly the rows it needs.
+// (Previously it split interior rows 2..nmlat-1 differently from the integrals
+// band -- delivering along the integrals band caused np16 POTEN to diverge by
+// 6.4% of peak.)
+// When keep_electric is true, ed13d/ed23d are computed on each rank's band as in
+// the serial version and gathered back along the same band as phim3d. Defaults
+// to leaving them empty.
 [[nodiscard]] std::expected<PthreedOutput, std::string>
 DynamoPthreedDistributed(const PthreedInput& in, bool keep_electric = false);
 [[nodiscard]] std::expected<void, std::string> DynamoPthreedDistributedInto(
     const PthreedInput& in, bool keep_electric, PthreedOutput* out,
     bool allow_shared_view = false);
 
-// 上面那两步的入口，按磁纬行区间切开：`PthreedInterior` 把区间夹到 2..nmlat-1，
-// `PthreedFinish` 只收尾区间内的行（极点行 1/nmlat、`emz3d`、周期列）。
-// `DynamoPthreedDistributed` 与逐位护网
-// `PthreedTest.BandsStitchIntoTheWholeDomainBitForBit` 用的就是这两行的这个次序。
+// Entry points for the two phases above, split by magnetic-latitude row range:
+// `PthreedInterior` clamps the range to 2..nmlat-1, and `PthreedFinish`
+// finalizes only the rows within the range (polar rows 1/nmlat, `emz3d`,
+// periodic column). `DynamoPthreedDistributed` and the bit-exactness guard
+// `PthreedTest.BandsStitchIntoTheWholeDomainBitForBit` rely on this exact order.
 void PthreedInterior(const PthreedInput& in, int j_begin, int j_end,
                      PthreedOutput* out);
 void PthreedFinish(const PthreedInput& in, PthreedOutput* out, int j_first,

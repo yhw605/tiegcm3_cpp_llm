@@ -12,21 +12,23 @@
 
 namespace tiegcm {
 
-// 不依赖运行时钟的那一批文件头。delhist_secs < 0 或 potential_model 为空时
-// 不写对应属性，避免测试用的短文件编一个间隔或电位模型。
+// File header metadata independent of the runtime clock. When delhist_secs < 0
+// or potential_model is empty, the corresponding attributes are omitted so
+// short test files do not need to fabricate an interval or potential model.
 struct HistoryNotes {
   int delhist_secs = -1;
   std::string potential_model;
-  // 时钟变量（time/year/day/iter/ut/timestep）。step_seconds <= 0 时整块不写；
-  // 测试用的短文件不必编一个步长。calendar_advance>0 时，year/day 用
-  // CalendarOf 把 ModelTime.day 折回公历；否则 year 仍是 start_year、day 仍是
-  // 未回绕的 ModelTime.day。
+  // Clock variables (time/year/day/iter/ut/timestep). Omitted as a block when
+  // step_seconds <= 0 so short test files need not invent a step size. When
+  // calendar_advance>0, year/day wrap ModelTime.day via CalendarOf; otherwise
+  // year stays start_year and day stays unwrapped ModelTime.day.
   int start_year = 0;
   ModelTime start;
   int step_seconds = 0;
-  // 每帧的溯源标量：calendar_advance 取 namelist；ntask_mpi 由写出方问 MPI；
-  // coupled_mage：Fortran 是编译期 GAMERA 标志（hist.F:262-266，GAMERA 构建
-  // 即 1）；C++ 无独立 GAMERA 构建，physics.gamera 为真即 1。
+  // Per-frame provenance scalars: calendar_advance from namelist; ntask_mpi
+  // queried from MPI by the writer; coupled_mage: in Fortran this is a
+  // compile-time GAMERA flag (hist.F:262-266, 1 for GAMERA builds); C++ has no
+  // separate GAMERA build, so it is 1 when physics.gamera is true.
   int calendar_advance = 0;
   int coupled_mage = 0;
 
@@ -40,9 +42,10 @@ struct HistoryNotes {
         start(start_in),
         step_seconds(step_seconds_in),
         calendar_advance(calendar_advance_in) {}
-  // 下面这批与时钟一起定义。没给的 IMF / Kp / AL 用 1e36（Fortran 的 spval）。
-  // f107 两个通量和半球功率、跨极电位由写出方每帧填；回显帧还没跑步，IMF
-  // 只在常值被显式给出时才不是缺测。
+  // Defined together with the clock below. Unset IMF / Kp / AL use 1e36
+  // (Fortran's spval). The two f107 fluxes, hemispheric power, and cross-polar
+  // potential are filled per frame by the writer; echo frames have not stepped
+  // yet, so IMF is non-missing only when explicit constant values are given.
   std::string source_file;
   std::string output_file;
   double f107 = 0;
@@ -59,8 +62,8 @@ struct HistoryNotes {
   double colfac = 1.5;
   double joulefac = 1.5;
 
-  // nchist.F 的 define_ncfile。空串写出时换成 "[none]"（output.F:495-526）。
-  // ncep/bgrddata 两条输入还没接，保持空串。see 已接（forcing.see_ncfile）。
+  // define_ncfile in nchist.F. Empty strings are written as "[none]" (output.F:495-526).
+  // ncep/bgrddata inputs are not wired yet and stay empty. see is wired (forcing.see_ncfile).
   struct FilePaths {
     std::string ncep;
     std::string gpi;
@@ -78,12 +81,12 @@ struct HistoryNotes {
     std::string gswm_nm_sdi;
   } files;
 
-  // input.F 的 tide(10)/tide2(2)：半日潮、全日潮的振幅与相位。
+  // tide(10)/tide2(2) from input.F: semidiurnal and diurnal tide amplitudes and phases.
   std::array<double, 10> sdtide{};
   std::array<double, 2> dtide{};
 
-  // output.F:480-487 的极光参数。没算过时保持 1e36，与 Fortran 的 real_init
-  // (=spval) 相同。
+  // Aurora parameters from output.F:480-487. Kept at 1e36 when uncomputed,
+  // matching Fortran's real_init (=spval).
   double e1 = 1.0e36;
   double e2 = 1.0e36;
   double h1 = 1.0e36;
@@ -94,24 +97,25 @@ struct HistoryNotes {
   double ed = 1.0e36;
   double crit1 = 1.0e36;
   double crit2 = 1.0e36;
-  // output.F:491-495。p0 是毫巴，p0_model 是微巴，grav 是 cm/s^2。
+  // output.F:491-495. p0 is in hPa (mb), p0_model in ubar, grav in cm/s^2.
   double p0 = 0;
   double p0_model = 0;
   double grav = 0;
 };
 
-// 在 enddef 之前调用：定义 time/year/day/iter/ut/timestep。
+// Call before enddef: defines time/year/day/iter/ut/timestep.
 [[nodiscard]] std::string DefineHistoryClock(int ncid, int time_dim,
                                              const HistoryNotes& notes);
 
-// enddef 之后每帧写一次，只在 0 号秩调用。
+// Call once per frame after enddef, on rank 0 only.
 [[nodiscard]] std::string WriteHistoryClock(int ncid, std::size_t record,
                                             ModelTime when,
                                             const HistoryNotes& notes);
 
-// 主历史和次历史都写的下边界。六个指针必须同时非空。
-// gzigm1/gzigm2/gnsrhs 是 mag2geo_2d 的地理场（nchist.F deflbc/wrlbc）。
-// 三个一起非空才定义；空着就不写，旧测试的文件头保持原样。
+// Lower boundaries written to both primary and secondary histories. All six
+// pointers must be non-null together. gzigm1/gzigm2/gnsrhs are geographic fields
+// from mag2geo_2d (nchist.F deflbc/wrlbc); defined only when all three are
+// non-null, otherwise omitted so legacy test headers stay unchanged.
 struct LowerBoundaries {
   const Surface* tlbc = nullptr;
   const Surface* ulbc = nullptr;
@@ -124,10 +128,11 @@ struct LowerBoundaries {
   const Surface* gnsrhs = nullptr;
 };
 
-// 在 enddef 之前调用。lbc_ids 有 6 个槽，lower 为空时保持不动。
-// sech_nbyte 只对次历史有效（deflbc 次历史分支，nchist.F:2388-2396）：
-// 8 时六个 LBC 面与 gzigm 三个面都定义成 double。主历史调用方传缺省 4，
-// 行为与原来一样（float）。
+// Call before enddef. lbc_ids has 6 slots and is untouched when lower is null.
+// sech_nbyte applies only to secondary history (deflbc secondary branch,
+// nchist.F:2388-2396): when 8, the six LBC surfaces and three gzigm surfaces
+// are defined as double. Primary history callers pass the default 4, keeping
+// the existing float behavior.
 [[nodiscard]] std::string DefineFixedHistory(int ncid, const Grid& grid,
                                              const char* history_type,
                                              const HistoryNotes& notes,
@@ -135,20 +140,21 @@ struct LowerBoundaries {
                                              int lbc_ids[6],
                                              int sech_nbyte = 4);
 
-// enddef 之后、只在 0 号秩：写磁坐标、LBC 标量，以及 0 号秩自己的下边界条带。
+// Rank 0 only, after enddef: writes magnetic coordinates, LBC scalars, and rank 0's own lower-boundary strips.
 [[nodiscard]] std::string WriteFixedHistory(int ncid, const Grid& grid,
                                             const Domain& domain,
                                             const LowerBoundaries* lower,
                                             const int lbc_ids[6],
                                             std::size_t record);
 
-// 追加时找回已定义的六个下边界变量。
+// Look up the six already-defined lower-boundary variables when appending.
 [[nodiscard]] std::string LookupLowerBoundaries(int ncid, int lbc_ids[6]);
 
-// 所有秩都要调用。lower 为空则立刻返回。0 号秩接收其余秩的条带并写入。
-// sech_nbyte=8 时用 double 打包 + MPI_DOUBLE + nc_put_vara_double（与上面
-// DefineFixedHistory 的 double 定义对应）；缺省 4 保持原 float 行为。
-// 主历史调用方传 8（主历史 LBC 恒 double，与 sech_nbyte 无关）。
+// Must be called by all ranks. Returns immediately if lower is null. Rank 0
+// receives strips from other ranks and writes them. When sech_nbyte=8, packs
+// as double + MPI_DOUBLE + nc_put_vara_double (matching the double definition
+// in DefineFixedHistory above); default 4 preserves float behavior. Primary
+// history callers pass 8 (primary LBCs are always double regardless of sech_nbyte).
 [[nodiscard]] std::string ExchangeLowerBoundaries(
     int ncid, int rank, int size, int ntask_lon, int ntask_lat,
     const Grid& grid, const Domain& domain, const LowerBoundaries* lower,

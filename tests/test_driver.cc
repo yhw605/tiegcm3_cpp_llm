@@ -1,5 +1,5 @@
-// 主循环：时钟、wrhist 时刻、下边界更新、itp/itc 交换。
-// 温度方程本身由 tiegcm_test_temperature 覆盖；这里只检查挂钩在缺工作区时停步。
+// Main loop: clock, wrhist times, lower boundary updates, and itp/itc swap.
+// The temperature equation itself is covered by tiegcm_test_temperature; here we only check that hooks stop when workspace is missing.
 #include <gtest/gtest.h>
 #include <mpi.h>
 #include <netcdf.h>
@@ -242,8 +242,8 @@ TEST(CalendarDay, YearRollUsesTheGregorianLength) {
 }
 
 TEST(ModelTime, YearDoesNotParticipateInSecondsArithmetic) {
-  // §7-13：year 不参与 Seconds/减法/FromSeconds/AddSeconds——时间轴仍是无年份
-  // 的相对秒，年份只由 loop 按 CalendarOf 折算后填入。
+  // §7-13: year does not participate in Seconds/subtraction/FromSeconds/AddSeconds—the timeline
+  // remains yearless relative seconds; year is only populated by loop via CalendarOf.
   ModelTime a = At(81, 0, 0, 0);
   a.year = 2023;
   ModelTime b = At(82, 0, 0, 0);
@@ -302,8 +302,8 @@ TEST(HistoryDue, OneDayPrimaryAndSecondary) {
   EXPECT_FALSE(quiet.Any());
 }
 
-// 多时间窗（wrfhist.F）：首尾相接的两窗共用边界帧，落在空隙里就不写。
-// 期望值逐项对过独立转录的 Python 复刻（runs/oneday/check_wrhist.py）。
+// Multiple time windows (wrfhist.F): contiguous windows share the boundary frame; nothing is written in gaps.
+// Expected values checked item-by-item against an independently transcribed Python replica (runs/oneday/check_wrhist.py).
 TEST(HistoryDue, ContiguousWindowsShareTheBoundaryFrame) {
   TimeLoop loop;
   loop.start = At(81, 0, 0, 0);
@@ -325,7 +325,7 @@ TEST(HistoryDue, ContiguousWindowsShareTheBoundaryFrame) {
   EXPECT_TRUE(first.primary);
   EXPECT_FALSE(first.new_primary_series);
   EXPECT_EQ(first.primary_series, 0);
-  // 边界帧归第一组（Fortran primloop 先命中先退出）。
+  // Boundary frame belongs to the first series (Fortran primloop hits and exits first).
   const WriteDecision boundary =
       HistoryDue(2, At(81, 1, 0, 0), loop.step_seconds, loop.primary,
                  loop.secondary, loop.echo_source);
@@ -337,7 +337,7 @@ TEST(HistoryDue, ContiguousWindowsShareTheBoundaryFrame) {
                  loop.secondary, loop.echo_source);
   EXPECT_FALSE(gap.Any());
   EXPECT_EQ(gap.primary_series, -1);
-  // 第二组起点 + 一个 interval：wrfhist 的边角分支开新卷。
+  // Start of second series + one interval: wrfhist corner branch opens a new volume.
   const WriteDecision second =
       HistoryDue(4, At(81, 2, 0, 0), loop.step_seconds, loop.primary,
                  loop.secondary, loop.echo_source);
@@ -360,7 +360,7 @@ TEST(HistoryDue, GapBetweenWindowsWritesNothing) {
                  loop.secondary, loop.echo_source);
   EXPECT_FALSE(in_gap.Any());
   EXPECT_EQ(in_gap.primary_series, -1);
-  // 不相接的第二组起点是新序列。
+  // Disjoint start of the second group begins a new series.
   const WriteDecision start =
       HistoryDue(3, At(81, 1, 30, 0), loop.step_seconds, loop.primary,
                  loop.secondary, loop.echo_source);
@@ -753,8 +753,9 @@ TEST(TemperatureHooks, MissingWorkspaceStopsBeforeSwap) {
   EXPECT_EQ(state.itp, before);
 }
 
-// State 的三维成员必须与四维场同域同晕区：ExchangeHalo3d 直接作用在它们身上，
-// 少一圈就会写到别的分配里去，而 Field 不做边界检查，那种错误不会自己报错。
+// 3D members of State must share the 4D fields' domain and halos: ExchangeHalo3d operates
+// directly on them; missing one halo layer would write into adjacent allocations, and Field
+// does no bounds checking so such bugs would fail silently.
 TEST(StateDiagnostics, VolumesShareTheFourDimensionalDomain) {
   const Grid grid = CoarseGrid();
   auto domain = Domain::Create(grid, 4, 2, 1, 1);
@@ -789,9 +790,9 @@ TEST(StateDiagnostics, VolumesShareTheFourDimensionalDomain) {
   }
 }
 
-// 发电机缺磁几何、极光缺日下点、氦缺谱拉普拉斯时都拒绝。三个开关开着却没把
-// 依赖传进来，必须报错，而不是继续跑。
-// 静默少一块 sunlons 会改电离率。三个开关开着时都必须报错，而不是继续跑。
+// Reject when dynamo lacks magnetic geometry, aurora lacks subsolar point, or helium lacks spectral Laplacian.
+// Leaving any of the three switches enabled without passing its dependency must return an error rather than running.
+// Silently missing sunlons would alter ionization rates. All three enabled switches must error rather than proceed.
 TEST(AdvanceDynamics, RejectsPhysicsThatIsNotWiredYet) {
   const Grid grid = CoarseGrid();
   auto domain = Domain::Create(grid, 1, 1, 0, 0);
@@ -826,8 +827,8 @@ TEST(AdvanceDynamics, RejectsPhysicsThatIsNotWiredYet) {
   ASSERT_FALSE(aurora.has_value());
   EXPECT_NE(aurora.error().find("aurora"), std::string::npos) << aurora.error();
 
-  // calc_helium=1 已经能走谱拉普拉斯，但缺 helium_lap 时仍拒绝：否则氦会被
-  // 静默换成 pshelb 背景。
+  // calc_helium=1 can now use the spectral Laplacian, but still rejects if helium_lap is missing:
+  // otherwise helium would silently fall back to the pshelb background.
   config.physics.aurora = false;
   config.physics.calc_helium = true;
   auto helium = AdvanceDynamics(config, At(81, 0, 0, 0), &state);
@@ -835,8 +836,8 @@ TEST(AdvanceDynamics, RejectsPhysicsThatIsNotWiredYet) {
   EXPECT_NE(helium.error().find("calc_helium"), std::string::npos)
       << helium.error();
 
-  // lamdas 已经接线（WP3-2）。缺 magdyn 的派生磁场就静默少一整块源项，同样
-  // 必须报错，所以这条也把「配置层忘了装配磁几何」钉住。
+  // lamdas is already wired (WP3-2). Missing derived magnetic fields from magdyn would silently
+  // drop an entire source term and must also error, pinning down "config layer forgot magnetic geometry".
   config.physics.calc_helium = false;
   auto no_magnetic = AdvanceDynamics(config, At(81, 0, 0, 0), &state);
   ASSERT_FALSE(no_magnetic.has_value());
@@ -844,9 +845,9 @@ TEST(AdvanceDynamics, RejectsPhysicsThatIsNotWiredYet) {
       << no_magnetic.error();
 }
 
-// 默认 PhysicsSpec 就是 Fortran 的默认（全开），所以主循环挂钩在没显式给出
-// 降级配置时必须停下——这条同时证明 TemperatureHooks::step 确实走到了
-// AdvanceDynamics，而不是自己另接了一遍温度和风。
+// Default PhysicsSpec matches Fortran defaults (all enabled), so main loop hooks must stop
+// unless a degraded config is explicitly given—this also proves TemperatureHooks::step reaches
+// AdvanceDynamics rather than wiring temperature and winds separately.
 TEST(AdvanceDynamics, HooksDelegateToTheDynamicsEntry) {
   const Grid grid = CoarseGrid();
   auto domain = Domain::Create(grid, 1, 1, 0, 0);
@@ -877,7 +878,7 @@ TEST(SecondaryHistoryLbc, NbyteEightDefinesAndWritesDouble) {
   MPI_Comm_rank(ModelComm(), &rank);
   MPI_Comm_size(ModelComm(), &size);
 
-  // 六个面填互不相同的值，读回能对上号。取数范围与 PutSurface 一致。
+  // Fill the six faces with distinct values so read-back can verify them. Sampling range matches PutSurface.
   std::array<Surface, 6> faces;
   for (int f = 0; f < 6; ++f) {
     faces[static_cast<std::size_t>(f)] =
@@ -915,7 +916,7 @@ TEST(SecondaryHistoryLbc, NbyteEightDefinesAndWritesDouble) {
       const std::string defined = DefineFixedHistory(
           ncid, grid, "secondary", notes, &lower, lbc_ids, nbyte);
       ASSERT_TRUE(defined.empty()) << defined;
-      // 类型断言：这才是 sech_nbyte 唯一可观测的差别。
+      // Type assertion: this is the only observable difference of sech_nbyte.
       for (const char* name : {"TLBC", "ULBC", "VLBC", "TLBC_NM", "ULBC_NM",
                                "VLBC_NM"}) {
         int var_id = -1;
@@ -933,7 +934,7 @@ TEST(SecondaryHistoryLbc, NbyteEightDefinesAndWritesDouble) {
       ASSERT_EQ(nc_close(ncid), NC_NOERR);
       const NetcdfFile file(path);
       ASSERT_TRUE(file.Ok()) << file.Error();
-      // 读回 TLBC 第 0 帧：全场都该是面的常量，且是 double 精度读到的原值。
+      // Read back frame 0 of TLBC: entire field should equal the face constant, read at double precision.
       const std::vector<size_t> start = {0, 0, 0};
       const std::vector<size_t> count = {
           1, static_cast<size_t>(grid.Nlat()), static_cast<size_t>(grid.Nlon())};
@@ -952,18 +953,18 @@ TEST(SecondaryHistoryLbc, NbyteEightDefinesAndWritesDouble) {
 
 }  // namespace
 
-// 次历史 LBC 组（deflbc 次历史分支，nchist.F:2388-2396）：sech_nbyte=8 时六个面
-// 定义成 double 并用 double 打包/传输/写出，缺省 4 保持 float。主历史恒 double
-//（def_lbc 主历史分支恒 NF_DOUBLE，§7-42），DefineFixedHistory 按 history_type
-// 区分，ExchangeLowerBoundaries 主历史调用方传 8。
+// Secondary history LBC group (deflbc secondary branch, nchist.F:2388-2396): when sech_nbyte=8,
+// all six faces are defined, packed, transferred, and written as double; default 4 stays float.
+// Primary history is always double (def_lbc primary branch always uses NF_DOUBLE, §7-42);
+// DefineFixedHistory distinguishes via history_type, and primary callers of ExchangeLowerBoundaries pass 8.
 TEST(DisposeScript, PutAndAnnotateLinesMatchFortranFormat) {
-  // dispose.F:146-195：hsi put [-P] <disk> : <hpss>/<base>，下一行 annotate；
-  // hpss_path == /home/<logname>（无子目录）时不加 -P；同文件去重。
+  // dispose.F:146-195: hsi put [-P] <disk> : <hpss>/<base>, followed by annotate on the next line;
+  // omit -P when hpss_path == /home/<logname> (no subdirectory); deduplicate identical files.
   auto opened = tiegcm::DisposeScript::Open(123, "/home/user/hpss", "user");
   ASSERT_TRUE(opened.has_value()) << opened.error();
   auto logged = opened->Add("ref1_prim_test.nc", "primary history");
   ASSERT_TRUE(logged.has_value()) << logged.error();
-  // 重复加同文件：幂等，不再写第二遍。
+  // Adding the same file again is idempotent and does not write a second entry.
   auto again = opened->Add("ref1_prim_test.nc", "primary history");
   ASSERT_TRUE(again.has_value()) << again.error();
   std::ifstream in(opened->path());
@@ -974,13 +975,13 @@ TEST(DisposeScript, PutAndAnnotateLinesMatchFortranFormat) {
   EXPECT_NE(content.find("hsi put -P ref1_prim_test.nc : /home/user/hpss/ref1_prim_test.nc"),
             std::string::npos);
   EXPECT_NE(content.find("hsi annotate -A"), std::string::npos);
-  // 去重：put 行只出现一次。
+  // Deduplication: the put line appears only once.
   std::size_t first = content.find("hsi put ");
   EXPECT_NE(first, std::string::npos);
   EXPECT_EQ(content.find("hsi put ", first + 1), std::string::npos);
   in.close();
   std::filesystem::remove(opened->path());
-  // bare 路径（/home/logname 本身）不加 -P。
+  // Bare path (/home/logname itself) omits -P.
   auto bare = tiegcm::DisposeScript::Open(124, "/home/user", "user");
   ASSERT_TRUE(bare.has_value()) << bare.error();
   auto logged2 = bare->Add("x.nc", "y");
@@ -994,20 +995,20 @@ TEST(DisposeScript, PutAndAnnotateLinesMatchFortranFormat) {
 }
 
 TEST(HistoryNotes, CoupledMageDefaultsToZero) {
-  // Fortran hist.F:262-266：非 GAMERA 构建即 0；C++ 缺省 0，gamera 配置才置 1。
+  // Fortran hist.F:262-266: 0 for non-GAMERA builds; C++ defaults to 0 and only sets 1 when configured for gamera.
   tiegcm::HistoryNotes notes;
   EXPECT_EQ(notes.coupled_mage, 0);
 }
 
 TEST(HidraSlab, PacksNineFieldsInFortranIlistOrder) {
-  // ilist = (tn, un, vn, he, o2, o1, no, omega, z)，HE 第 4（mage_coupling.F:520
-  // 的注释顺序是 stale 的，实际以 ilist 为准）。
+  // ilist = (tn, un, vn, he, o2, o1, no, omega, z), with HE at index 4 (comment order at
+  // mage_coupling.F:520 is stale; ilist is authoritative).
   const Grid grid = CoarseGrid();
   auto domain = Domain::Create(grid, 1, 1, 0, 0);
   ASSERT_TRUE(domain.has_value()) << domain.error();
   tiegcm::State state(grid);
   const int itp = state.itp;
-  // 每场填常数 v*1000+k，便于按位置反查。
+  // Fill each field with constant v*1000+k for easy positional verification.
   for (int v = 0; v < 9; ++v) {
     for (int j = domain->Lat0(); j <= domain->Lat1(); ++j) {
       for (int i = domain->Lon0(); i <= domain->Lon1(); ++i) {
@@ -1029,20 +1030,20 @@ TEST(HidraSlab, PacksNineFieldsInFortranIlistOrder) {
   const std::vector<double> slab =
       tiegcm::PackHidraSlab(state, itp, grid, *domain);
   const int nlev = grid.Nlevp1();
-  // 只打 interior：ReadLon0/1（去晕区），与 Fortran 的 3:nlon+2 strip 同口径。
+  // Pack interior only: ReadLon0/1 (excluding halos), matching Fortran's 3:nlon+2 strip.
   const int nlon =
       domain->ReadLon1(grid.Nlonp4()) - domain->ReadLon0() + 1;
   const int nlat = domain->Lat1() - domain->Lat0() + 1;
   ASSERT_EQ(slab.size(),
             static_cast<std::size_t>(9 * nlev * nlon * nlat));
-  // [v][j][i][k]，k 最内：首场首点 k=1 → 0*1000+1；第 4 场 → 3000+1。
+  // [v][j][i][k], k innermost: first point of first field k=1 -> 0*1000+1; 4th field -> 3000+1.
   EXPECT_DOUBLE_EQ(slab[0], 1.0);
   EXPECT_DOUBLE_EQ(slab[1], 2.0);
   const std::size_t stride =
       static_cast<std::size_t>(nlev * nlon * nlat);
   EXPECT_DOUBLE_EQ(slab[3 * stride], 3001.0);
   EXPECT_DOUBLE_EQ(slab[8 * stride], 8001.0);
-  // 同一场内 j/i 递增：第二经度 k=1 → 1。
+  // Advancing i/j within the same field: second longitude k=1 -> 1.
   EXPECT_DOUBLE_EQ(slab[static_cast<std::size_t>(nlev)], 1.0);
 }
 
@@ -1052,7 +1053,7 @@ TEST(PrimaryHistoryLbc, DefinesDoubleRegardlessOfNbyte) {
   ASSERT_TRUE(domain.has_value()) << domain.error();
   int rank = 0;
   MPI_Comm_rank(ModelComm(), &rank);
-  // 主历史不看 sech_nbyte：传 4 也必须是 double。
+  // Primary history ignores sech_nbyte: even passing 4 must yield double.
   const std::filesystem::path path = ScratchDir() / "lbc_primary.nc";
   int ncid = -1;
   int lbc_ids[6] = {};

@@ -6,19 +6,19 @@
 namespace tiegcm {
 namespace {
 
-// cons.F 常数。pi=4*atan(1)，pi_dyn 为磁场计算专用字面量。
+// cons.F constants. pi=4*atan(1); pi_dyn is the literal dedicated to magnetic field calculations.
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kPiDyn = 3.14159265358979312;
 constexpr double kE = 1.0e-6;
 constexpr double kRtd = 180.0 / kPi;
 constexpr double kDtr = kPi / 180.0;
 
-// apxparm 的高度与地球半径（cm->km）。re_dyn 用于 apex，re 用于 consdyn r0。
+// apxparm altitudes and Earth radii (cm -> km). re_dyn is for apex; re is for consdyn r0.
 constexpr double kReDynKm = 6.378165e8 * 1.0e-5;  // 6378.165 km
 constexpr double kH0Km = 9.0e6 * 1.0e-5;          // 90 km
 constexpr double kAltKm = 1.3e7 * 1.0e-5;         // hs = 130 km
 
-// consdyn 常数（cons.F：re=6.37122e8, h0=9e6, r1=1.06e7, alfa=1.668）。
+// consdyn constants (cons.F: re=6.37122e8, h0=9e6, r1=1.06e7, alfa=1.668).
 constexpr double kR0 = 6.37122e8 + 9.0e6;  // 6.46122e8 cm
 constexpr double kR1 = 1.06e7;
 constexpr double kAlfa = 1.668;
@@ -38,8 +38,8 @@ std::expected<MagneticGeometry, std::string> SetupMagneticGeometry(
   g.nmlon = mgrid.nmlon;
   g.nmlonp1 = mgrid.nmlon + 1;
 
-  // ---- 初始化 apex 插值数组（apex_mka）。apxparm 的地理网格：----
-  // gplat: nlatp1 点，-90..90；gplon: nlonp2 点，(i-1.5)*dellon-180。
+  // ---- Initialize apex interpolation arrays (apex_mka). apxparm geographic grid: ----
+  // gplat: nlatp1 points, -90..90; gplon: nlonp2 points, (i-1.5)*dellon-180.
   std::vector<double> gplat(g.nlatp1);
   const double dellat = 180.0 / (g.nlatp1 - 1);
   for (int j = 0; j < g.nlatp1; ++j) gplat[j] = j * dellat - 90.0;
@@ -51,7 +51,7 @@ std::expected<MagneticGeometry, std::string> SetupMagneticGeometry(
     return std::unexpected("apex_mka 返回 ier=" + std::to_string(ier));
   }
 
-  // ---- 分配数组。----
+  // ---- Allocate arrays. ----
   const std::size_t ngeo =
       static_cast<std::size_t>(g.nlatp1 + 1) * g.nlonp1;  // j=0..nlatp1
   const std::size_t nint =
@@ -83,7 +83,7 @@ std::expected<MagneticGeometry, std::string> SetupMagneticGeometry(
   g.dt0dts.assign(g.nmlat, 0.0);
   g.dt1dts.assign(g.nmlat, 0.0);
 
-  // ---- 地理坐标（弧度），含 j=0/nlatp1 两极晕点。----
+  // ---- Geographic coordinates (radians), including pole halo points j=0/nlatp1. ----
   const double dlatg = kPi / g.nlat;
   const double dlong = 2.0 * kPi / g.nlon;
   g.ylatg[0] = -kPi / 2.0 + kE;
@@ -97,7 +97,7 @@ std::expected<MagneticGeometry, std::string> SetupMagneticGeometry(
   const double ylonm1 = mgrid.ylonm[0];
   const double ylatm_top = mgrid.ylatm[g.nmlat - 1];
 
-  // ---- 主循环：地理点 -> apex_mall。----
+  // ---- Main loop: geographic points -> apex_mall. ----
   for (int j = 0; j <= g.nlatp1; ++j) {
     const double glat = g.ylatg[j] * kRtd;
     g.cslatg[j] = std::cos(g.ylatg[j]);
@@ -133,7 +133,7 @@ std::expected<MagneticGeometry, std::string> SetupMagneticGeometry(
       g.rjac[g.RjacIdx(i, j, 2, 2)] = a.f1[0];
       g.rjacd[idx] = a.f;
 
-      // 磁纬（截断到磁网格顶值），地理->磁插值基点。
+      // Magnetic latitude (clamped to magnetic-grid top) and geo->mag interpolation base.
       double alatm = std::min(a.xlatm * kDtr, ylatm_top);
       g.alatm[idx] = alatm;
       double xlonmi = (g.alonm[idx] - ylonm1) / dlonm;
@@ -170,7 +170,7 @@ std::expected<MagneticGeometry, std::string> SetupMagneticGeometry(
     g.snlong[i - 1] = std::sin(g.ylong[i - 1]);
   }
 
-  // ---- 磁网格 -> apex_q2g -> 地理插值基点与权重。----
+  // ---- Magnetic grid -> apex_q2g -> geographic interpolation base and weights. ----
   const double ylong1 = g.ylong[0];  // = -pi
   const double ylatg_top = g.ylatg[g.nlatp1];
   for (int i = 1; i <= g.nmlonp1; ++i) {
@@ -200,7 +200,7 @@ std::expected<MagneticGeometry, std::string> SetupMagneticGeometry(
         if (gdlat > g.ylatg[jjg]) continue;
         jg = jjg - 1;
         frkj = (gdlat - g.ylatg[jg]) / (g.ylatg[jjg] - g.ylatg[jg]);
-        jg += 1;  // AG 第二指标从 1 起（见 getapex.F 注释）
+        jg += 1;  // AG second index is 1-based (see getapex.F comment)
         break;
       }
       g.jg[m] = jg;
@@ -213,11 +213,11 @@ std::expected<MagneticGeometry, std::string> SetupMagneticGeometry(
     }
   }
 
-  // ---- consdyn：theta 坐标导数 dt0dts/dt1dts。----
+  // ---- consdyn: theta coordinate derivatives dt0dts/dt1dts. ----
   const double dlatm = kPiDyn / (g.nmlat - 1.0);
   g.dt0dts[0] = 1.0;
   g.dt0dts[g.nmlat - 1] = 1.0;
-  // dt1dts 两极保持模块默认 0。
+  // dt1dts stays at module default 0 at both poles.
   for (int j = 1; j <= g.nmlat - 2; ++j) {
     const double theta0 = -kPiDyn / 2.0 + j * dlatm;
     const double tanth0 = std::fabs(std::tan(theta0));

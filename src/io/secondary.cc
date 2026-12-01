@@ -14,9 +14,9 @@
 namespace tiegcm {
 namespace {
 
-// slab 精度分派（sech_nbyte=4/8）：float 走 *_float + MPI_FLOAT，double 走
-// *_double + MPI_DOUBLE。Fortran 写侧恒用 nf_put_vara_double，量化发生在库里
-// （nchist.F wrfsech），所以 double 管线必须全程不经过 float。
+// Slab precision dispatch (sech_nbyte=4/8): float uses *_float + MPI_FLOAT, double uses
+// *_double + MPI_DOUBLE. Fortran writes via nf_put_vara_double and quantizes inside the library
+// (nchist.F wrfsech), so the double pipeline must never pass through float.
 inline MPI_Datatype MpiReal(const float*) { return MPI_FLOAT; }
 inline MPI_Datatype MpiReal(const double*) { return MPI_DOUBLE; }
 
@@ -32,31 +32,31 @@ inline int PutVara(int ncid, int var_id, const size_t* start,
 enum class Axis { kLev, kIlev, kNone, kMag2d, kImlev, kMlev };
 
 enum class Kind {
-  kPrognostic,    // State 里带时间维的预报量（Fortran 从 foutput 直写）
-  kVolume,        // State 里没有时间维的三维量
+  kPrognostic,    // Prognostic in State with time dimension (Fortran writes directly from foutput)
+  kVolume,        // 3D field in State without time dimension
   kZg,            // SecondarySources::zg
-  kVerticalWind,  // diags.F:1169 mkdiag_WN 现算
-  kTec,           // diags.F:457 mkdiag_TEC 现算
-  kWorkspace,     // 工作区里的三维诊断，回显帧不定义
-  kSurface,       // 二维面（BX/BY/BZ/BMAG）
+  kVerticalWind,  // Computed on the fly per diags.F:1169 mkdiag_WN
+  kTec,           // Computed on the fly per diags.F:457 mkdiag_TEC
+  kWorkspace,     // 3D diagnostic in workspace, undefined on echo frame
+  kSurface,       // 2D surface (BX/BY/BZ/BMAG)
   kOn2,           // diags.F:1211 O/N2
-  kZgMid,         // diags.F:1330 界面几何高度插到中点
+  kZgMid,         // diags.F:1330 interface geometric height interpolated to midpoints
   kHmf2,
   kNmf2,
   kFof2,
   kQjouleInteg,  // diags.F:1257
-  kPhim2d,       // pdynamo.F:260，磁网格二维电位
-  kEd1,          // pdynamo.F:2517，imlev 上的东向电场，顶层 spval
+  kPhim2d,       // pdynamo.F:260, 2D potential on magnetic grid
+  kEd1,          // pdynamo.F:2517, eastward electric field on imlev, top level spval
   kEd2,
-  kJqr,  // current.F90 noso_crrt，磁网格二维
-  kJe1,  // je13d，mlev；顶上 nmlev_diff 层是 spval
+  kJqr,  // current.F90 noso_crrt, 2D on magnetic grid
+  kJe1,  // je13d, mlev; top nmlev_diff levels are spval
   kJe2,
   kKqphi,  // kqphi2d
   kKqlam,
-  kZmag,        // pdynamo.F:698，钳过 h0 的磁位势高度，千米，imlev 顶层 spval
-  kAmieMag,     // getamie 的磁网格二维（TIEPOT/TIEEKV/TIEEFX），nmlonp1×nmlat
-  kAmieGeo,     // getamie 的地理二维（POTG/EKVG/EFXG），nlonp1×(nlat+2)，取行+1
-  kNoProducer,  // 登记了名字，这一步还没有可写的场
+  kZmag,        // pdynamo.F:698, h0-clamped magnetic geopotential height in km, imlev top level spval
+  kAmieMag,     // 2D magnetic-grid fields from getamie (TIEPOT/TIEEKV/TIEEFX), nmlonp1*nmlat
+  kAmieGeo,     // 2D geographic fields from getamie (POTG/EKVG/EFXG), nlonp1*(nlat+2), indexed at row+1
+  kNoProducer,  // Registered name, no writable field produced on this step
 };
 
 struct Entry {
@@ -70,20 +70,20 @@ struct Entry {
   const Field<3>* SecondarySources::* workspace = nullptr;
   const Surface* SecondarySources::* surface = nullptr;
   double scale = 1;
-  // mkdiag 只交到 lev1-1 时，文件顶层是 addfld 缓冲里的 spval。
+  // When mkdiag populates only through lev1-1, the file top level gets spval from the addfld buffer.
   bool top_missing = false;
-  // 要等物理步跑过才 associated。
+  // Not associated until after a physics step has run.
   bool needs_step = false;
-  // AMIE 位形的诊断（dyndiag，Fortran 的 iamie>0 门）：只有 amie active 算过
-  // 才有。放末尾 + 缺省，旧初始化不用改（positional 聚合最怕尾部加字段）。
+  // AMIE-configuration diagnostics (dyndiag, gated by iamie>0 in Fortran): only present
+  // when AMIE is active and computed. Placed at the end with default to keep positional aggregate inits intact.
   bool needs_dyndiag = false;
-  // getamie 的二维向量（TIEPOT 那 6 个）：与 workspace 同模式的成员指针，
-  // kAmieMag/kAmieGeo 按它取数（磁网格无偏移，地理取行+1，见 SlabFor）。
-  // 同样放末尾 + 缺省。
+  // 2D vectors from getamie (the 6 TIEPOT-family fields): member pointer mirroring workspace;
+  // kAmieMag/kAmieGeo read from it (no offset on mag grid, row+1 on geo grid; see SlabFor).
+  // Also placed at the end with default.
   const std::vector<double>* SecondarySources::* amie_flat = nullptr;
 };
 
-// 属性取自参考次历史文件自己带着的那一份（与 diags.F 的注册表一致），不是从命名推的。
+// Attributes are taken from the reference secondary history file itself (matching diags.F's registry), not inferred from names.
 constexpr Entry kEntries[] = {
     {"TN", "NEUTRAL TEMPERATURE", "K", Axis::kLev, Kind::kPrognostic,
      &State::tn},
@@ -98,7 +98,7 @@ constexpr Entry kEntries[] = {
     {"O1", "ATOMIC OXYGEN", "mmr", Axis::kLev, Kind::kPrognostic, &State::o1},
     {"N2", "N2: Molecular Nitrogen", "mmr", Axis::kLev, Kind::kVolume, nullptr,
      &State::n2},
-    // oplus.F:1181-1184 的 addfld。Fe/Fn 没有时间维，lev0:lev1。
+    // addfld in oplus.F:1181-1184. Fe/Fn have no time dimension, lev0:lev1.
     {"PARDRAG_U", "PARDRAG_U", "", Axis::kLev, Kind::kVolume, nullptr,
      &State::fe},
     {"PARDRAG_V", "PARDRAG_V", "", Axis::kLev, Kind::kVolume, nullptr,
@@ -118,16 +118,16 @@ constexpr Entry kEntries[] = {
      &State::poten},
     {"Z", "GEOPOTENTIAL HEIGHT", "cm", Axis::kIlev, Kind::kPrognostic,
      &State::z},
-    // f4d 预报量在次历史的直写（fields.F）：N2D/AR/O2P 中点，OMEGA 是 interfaces
-    // 的 w（fields.F:335-351，单位 s-1）。State 里四者都有时间维。
+    // Direct writes of f4d prognostics to secondary history (fields.F): N2D/AR/O2P are midpoints,
+    // OMEGA is interface w (fields.F:335-351, in s-1). All four have a time dimension in State.
     {"N2D", "N2D", "mmr", Axis::kLev, Kind::kPrognostic, &State::n2d},
     {"AR", "ARGON (AR)", "MMR", Axis::kLev, Kind::kPrognostic, &State::ar},
     {"O2P", "O2+ ION", "cm-3", Axis::kLev, Kind::kPrognostic, &State::o2p},
     {"OMEGA", "VERTICAL MOTION", "s-1", Axis::kIlev, Kind::kPrognostic,
      &State::omega},
     {"ZG", "Geometric Height ZG", "cm", Axis::kIlev, Kind::kZg, nullptr},
-    // 六个强制名之一，只有 pdynamo 写它（pdynamo.F:693-700）：钳过 h0 的磁位势
-    // 高度，单位 km。dynamo=0 时指针空着，def_fsech 不定义这个变量。
+    // One of the six mandatory names, written only by pdynamo (pdynamo.F:693-700):
+    // h0-clamped magnetic geopotential height in km. Pointer is null when dynamo=0, so def_fsech omits it.
     {"ZMAG", "ZMAG from pdynamo", "km", Axis::kImlev, Kind::kZmag, nullptr,
      nullptr, nullptr, nullptr, 1, true, true},
     {"CO2_COOL", "CO2 Cooling", "erg/g/s", Axis::kLev, Kind::kWorkspace,
@@ -152,8 +152,8 @@ constexpr Entry kEntries[] = {
      false, true},
     {"QJOULE", "QJOULE: Joule Heating", "erg/g/s", Axis::kLev, Kind::kWorkspace,
      nullptr, nullptr, &SecondarySources::qji_tn, nullptr, 1, true, true},
-    // dyndiag（AMIE 位形才算；PEDERSEN/HALL 在原文里就注释掉了，不算）。
-    // addfld 传的是空 long_name/units，文件里就没有这两个属性。
+    // dyndiag (computed only in AMIE configuration; PEDERSEN/HALL are commented out in the original).
+    // addfld passes empty long_name/units, so those two attributes are omitted in the file.
     {"SIGMA1", "", "", Axis::kLev, Kind::kVolume, nullptr, &State::ped,
      nullptr, nullptr, 1, true, true, true},
     {"SIGMA2", "", "", Axis::kLev, Kind::kVolume, nullptr, &State::hall,
@@ -162,9 +162,9 @@ constexpr Entry kEntries[] = {
      &SecondarySources::qamie_sec, nullptr, 1, false, true, true},
     {"QWIND1", "", "", Axis::kLev, Kind::kWorkspace, nullptr, nullptr,
      &SecondarySources::qwind_sec, nullptr, 1, false, true, true},
-    // amieoutput 的 10 个次历史名（DEN_TEC 除外：Fortran 写从未赋值的 tec_sec，
-    // 不复现）。addfld 传空 long_name/units，文件里没有这两个属性；与上面
-    // 四个名同门（needs_dyndiag），回显帧不定义（needs_step）。
+    // The 10 secondary history names from amieoutput (excluding DEN_TEC: Fortran writes unassigned
+    // tec_sec, not reproduced). addfld passes empty long_name/units so they are omitted in the file;
+    // gated like the four above (needs_dyndiag), undefined on echo frame (needs_step).
     {"PEDERSEN", "", "", Axis::kLev, Kind::kWorkspace, nullptr, nullptr,
      &SecondarySources::ped_sec, nullptr, 1, false, true, true},
     {"HALL", "", "", Axis::kLev, Kind::kWorkspace, nullptr, nullptr,
@@ -183,9 +183,9 @@ constexpr Entry kEntries[] = {
      &SecondarySources::wtot_sec, nullptr, 1, false, true, true},
     {"QJH_TOT", "", "", Axis::kLev, Kind::kWorkspace, nullptr, nullptr,
      &SecondarySources::qjh_tot_sec, nullptr, 1, false, true, true},
-    // getamie 的 6 个二维（amie.F:1075-1104）：TIEPOT/TIEEKV/TIEEFX 在磁网格
-    // （nmlonp1×nmlat），POTG/EKVG/EFXG 在地理（含 2 行晕区，取行+1）。
-    // addfld 传空 long_name/units；与上面同门（amie active 才有）。
+    // The 6 2D fields from getamie (amie.F:1075-1104): TIEPOT/TIEEKV/TIEEFX on the magnetic
+    // grid (nmlonp1*nmlat), POTG/EKVG/EFXG on geographic (with 2 halo rows, indexed at row+1).
+    // addfld passes empty long_name/units; gated as above (only when AMIE is active).
     {"TIEPOT", "", "", Axis::kMag2d, Kind::kAmieMag, nullptr, nullptr, nullptr,
      nullptr, 1, false, true, true, &SecondarySources::tiepot},
     {"TIEEKV", "", "", Axis::kMag2d, Kind::kAmieMag, nullptr, nullptr, nullptr,
@@ -198,8 +198,8 @@ constexpr Entry kEntries[] = {
      nullptr, 1, false, true, true, &SecondarySources::ekvg},
     {"EFXG", "", "", Axis::kNone, Kind::kAmieGeo, nullptr, nullptr, nullptr,
      nullptr, 1, false, true, true, &SecondarySources::efxg},
-    // QJOULE 不另登记：注册表已有同名项（qji_tn），与 amieoutput 的 qjoule_sec
-    // 逐点相同（dyndiag.F:95 的拷贝），复用那一条。
+    // QJOULE is not registered separately: the registry already has it (qji_tn), and amieoutput's
+    // qjoule_sec is a pointwise copy (dyndiag.F:95), so reuse that entry.
     {"SIGMA_HAL", "SIGMA_HAL: Hall Conductivity", "S/m", Axis::kLev,
      Kind::kVolume, nullptr, &State::hall, nullptr, nullptr, 1, true, true},
     {"SIGMA_PED", "SIGMA_PED: Pedersen Conductivity", "S/m", Axis::kLev,
@@ -226,7 +226,7 @@ constexpr Entry kEntries[] = {
     {"BMAG", "BMAG: Magnetic field magnitude", "Gauss", Axis::kNone,
      Kind::kSurface, nullptr, nullptr, nullptr, &SecondarySources::bmag, 1,
      false, true},
-    // ionvel 读的是 V/cm；mkdiag_EXYZ 乘 100 写成 V/m。
+    // ionvel reads V/cm; mkdiag_EXYZ multiplies by 100 to write V/m.
     {"EX", "EX: Zonal component of electric field", "V/m", Axis::kIlev,
      Kind::kVolume, nullptr, &State::ex, nullptr, nullptr, 100, false, true},
     {"EY", "EY: Meridional component of electric field", "V/m", Axis::kIlev,
@@ -235,7 +235,7 @@ constexpr Entry kEntries[] = {
      Kind::kVolume, nullptr, &State::ez, nullptr, nullptr, 100, false, true},
     {"ZGMID", "ZGMID: Geometric Height at midpoints", "cm", Axis::kLev,
      Kind::kZgMid},
-    // 磁网格电流来自 current.F90，只在 current_kq 时有场。
+    // Magnetic-grid currents from current.F90, populated only when current_kq is enabled.
     {"JE13D", "JE13D: Eastward current density (3d)", "A/m2", Axis::kMlev,
      Kind::kJe1, nullptr, nullptr, nullptr, nullptr, 1, false, true},
     {"JE23D", "JE23D: Downward current density (3d)", "A/m2", Axis::kMlev,
@@ -280,8 +280,8 @@ const Entry* FindEntry(const std::string& name) {
   return nullptr;
 }
 
-// 打包本任务内部格点的一份 slab，内存序与 nc_put_vara 对 (time,lev,lat,lon) 的
-// 期待一致：k 最外、i 最内。nlev 给 0 就是二维场（一次循环，lambda 忽略 k）。
+// Pack one slab of this task's interior points in memory order expected by nc_put_vara for
+// (time,lev,lat,lon): k outermost, i innermost. Pass nlev=0 for 2D fields (single pass, lambda ignores k).
 template <typename Real, class At>
 std::vector<Real> PackInterior(const Domain& domain, int nlev, int nlonp4,
                                const At& at) {
@@ -331,7 +331,7 @@ struct F2Peak {
   double fof2 = 0;
 };
 
-// diags.F:887 hnmf2。找不到峰时这一纬全是 0（kx==0 直接 return）。
+// hnmf2 from diags.F:887. If no peak is found, the entire latitude row is 0 (early return when kx==0).
 F2Peak F2Column(const State& state, int time_level, int nlev, int i, int j) {
   int kx = 0;
   for (int k = nlev - 1; k >= 2; --k) {
@@ -418,8 +418,8 @@ std::vector<Real> SlabFor(const Entry& entry, const SecondarySources& sources,
               ((static_cast<std::size_t>(k - 1) * nmlat + (j - 1)) * nmlonp1) +
               (i - 1);
           double value = kMissing;
-          // addfld 把 je(:,j,1:mlev1) 放进 1..nlevp1，上面 nmlev_diff 层留 spval。
-          // 源数组 k=1 是 mlev0，所以文件第 k 层对应源下标 k-1+nmlev_diff。
+          // addfld places je(:,j,1:mlev1) into 1..nlevp1, leaving spval in the top nmlev_diff levels.
+          // Source k=1 is mlev0, so file level k corresponds to source index k-1+nmlev_diff.
           if (k <= nlevp1) {
             value = (*field)[((static_cast<std::size_t>(j - 1) * nmlonp1 +
                                (i - 1)) *
@@ -492,9 +492,9 @@ std::vector<Real> SlabFor(const Entry& entry, const SecondarySources& sources,
           domain, nlev, nlonp4,
           [&sources](int k, int i, int j) { return (*sources.zg)(k, i, j); });
     case Kind::kVerticalWind: {
-      // mkdiag_WN（diags.F:1169-1208）：标高 pzps 由 Z 的差分给出，界面顶层与
-      // 底层的差分格式与中间不同，而 OMEGA 与 pzps 的顶层都取 lev1-1 的值——
-      // 所以 WN 的顶层是实值，与 TN 那一族相反。
+      // mkdiag_WN (diags.F:1169-1208): scale height pzps comes from Z differences; top and bottom
+      // interface stencils differ from the interior, and both OMEGA and pzps take lev1-1 at the top—
+      // so WN has a real value at the top level, unlike the TN family.
       const double dlev = grid.Zpmid(2) - grid.Zpmid(1);
       return PackInterior<Real>(
           domain, nlev, nlonp4,
@@ -507,7 +507,7 @@ std::vector<Real> SlabFor(const Entry& entry, const SecondarySources& sources,
             if (k == 1) {
               pzps = (z(2) - z(1)) / dlev;
             } else if (k >= nlev - 1) {
-              // pzps(lev1) = pzps(lev1-1)，而后者就是这条中心差分。
+              // pzps(lev1) = pzps(lev1-1), where the latter uses this centered difference.
               pzps = (z(nlev) - z(nlev - 2)) / (2.0 * dlev);
             } else {
               pzps = (z(k + 1) - z(k - 1)) / (2.0 * dlev);
@@ -587,7 +587,7 @@ std::vector<Real> SlabFor(const Entry& entry, const SecondarySources& sources,
                             return (sources.*(entry.surface))->operator()(i, j);
                           });
     case Kind::kAmieMag: {
-      // 磁网格二维（nmlonp1×nmlat），经度最快，与 kPhim2d 的 flat 分支同布局。
+      // 2D on magnetic grid (nmlonp1*nmlat), longitude fastest, same layout as kPhim2d flat branch.
       const int nmlonp1 = grid.Nmlonp1();
       const int nmlat = grid.Nmlat();
       const std::vector<double>& field = *(sources.*(entry.amie_flat));
@@ -602,8 +602,8 @@ std::vector<Real> SlabFor(const Entry& entry, const SecondarySources& sources,
       return buffer;
     }
     case Kind::kAmieGeo: {
-      // 地理二维（nlon×nlat）：向量是 nlonp1×(nlat+2)（j=0..nlat+1， Fortran
-      // potg），文件取 interior（ReadLon0/1，行+1 跳过南晕区）。
+      // 2D geographic (nlon*nlat): vector is nlonp1*(nlat+2) (j=0..nlat+1, Fortran potg);
+      // file writes the interior (ReadLon0/1, row+1 to skip the southern halo).
       const int nlonp1 = grid.Nlon() + 1;
       const std::vector<double>& field = *(sources.*(entry.amie_flat));
       return PackInterior<Real>(domain, 0, nlonp4,
@@ -708,7 +708,7 @@ int SlabSize(const Domain& domain, int nlev, int nlonp4) {
   return nlev * nlon * nlat;
 }
 
-// 新文件和 nsech==2 重进 define 共用。维序与主历史相同：time 最慢。
+// Shared by new files and nsech==2 re-define. Dimension order matches primary history: time slowest.
 bool MagneticAxis(Axis axis) {
   return axis == Axis::kMag2d || axis == Axis::kImlev || axis == Axis::kMlev;
 }
@@ -742,14 +742,14 @@ std::string DefineSecondaryVariable(int ncid, const Entry& entry, int time_id,
     dims[2] = mlat_id;
     dims[3] = mlon_id;
   }
-  // sech_nbyte=8 写 float64（defvar_f4d/def_fsech 同口径，nchist.F:2654）。
+  // sech_nbyte=8 writes float64 (same convention as defvar_f4d/def_fsech, nchist.F:2654).
   const int nc_type = (sech_nbyte == 8) ? NC_DOUBLE : NC_FLOAT;
   if (nc_def_var(ncid, std::string(entry.name).c_str(), nc_type, ndims, dims,
                  var_id) != NC_NOERR) {
     return std::string("无法定义 ") + std::string(entry.name);
   }
-  // addfld 传空 long_name/units 的诊断（SIGMA1 那一族），文件里就没有这两个
-  // 属性（def_fsech 只在 len_trim>0 时写）。空着写进去会多个空属性，头对不上。
+  // Diagnostics passing empty long_name/units to addfld (the SIGMA1 family) omit those attributes
+  // in the file (def_fsech writes only when len_trim>0). Writing empty strings would add extra empty attributes and mismatch headers.
   if (!entry.long_name.empty()) {
     nc_put_att_text(ncid, *var_id, "long_name", entry.long_name.size(),
                     entry.long_name.data());
@@ -767,7 +767,7 @@ std::string DefineSecondaryVariable(int ncid, const Entry& entry, int time_id,
 
 std::vector<std::string> WithMandatorySecondaryNames(
     std::vector<std::string> names) {
-  // input.F:213-220 的 secflds_mandatory。
+  // secflds_mandatory from input.F:213-220.
   for (const char* mandatory : {"TN", "O2", "O1", "Z", "ZG", "ZMAG"}) {
     if (std::find(names.begin(), names.end(), std::string(mandatory)) ==
         names.end()) {
@@ -832,16 +832,16 @@ std::expected<void, std::string> WriteFrame(
         for (size_t n = 0; n < names.size(); ++n) {
           const Entry* entry = FindEntry(names[n]);
           if (entry == nullptr) {
-            // Fortran 的 addfld 认不出的名字静默丢弃，def_fsech 在 data 未
-            // associated 时打一条 WARNING 后跳过（nchist.F:2494-2501）。
-            // 这里对齐：建文件时警告一次，之后静默跳过；拼错不再是错误。
+            // Fortran addfld silently drops unrecognized names, and def_fsech logs a WARNING
+            // and skips when data is not associated (nchist.F:2494-2501). Match that here:
+            // warn once on file creation, skip silently afterward; typos are no longer fatal.
             std::printf(
                 ">>> WARNING: 次历史名 %s 注册表里没有，不会写进文件\n",
                 names[n].c_str());
             continue;
           }
           if (!HasSlab(*entry, sources) || MagneticAxis(entry->axis)) {
-            continue;  // 磁网格维要等 DefineFixedHistory 建好再定义。
+            continue;  // Magnetic-grid dimensions must wait for DefineFixedHistory.
           }
           error =
               DefineSecondaryVariable(ncid, *entry, time_id, lon_id, lat_id,
@@ -909,9 +909,9 @@ std::expected<void, std::string> WriteFrame(
           nc_inq_varid(ncid, "mtime", &mtime_var);
           nc_put_var_double(ncid, lon_var, lon.data());
           nc_put_var_double(ncid, lat_var, lat.data());
-          // lev 是层中点（zpmid）、ilev 是界面（zpint），两者相差半层；参考文件里
-          // 它们的差正是 dlev/2（-6.875 对 -7.0）。早先这里把 lev 写进了两条坐标，
-          // 单步场对拍看不出来，整日对比文件头时才暴露。
+          // lev is layer midpoints (zpmid) and ilev is interfaces (zpint), offset by half a level;
+          // in reference files their difference is dlev/2 (-6.875 vs -7.0). Previously lev was
+          // written to both coordinates, hidden in single-step field checks and exposed in full-day header diffs.
           nc_put_var_double(ncid, lev_var, lev.data());
           nc_put_var_double(ncid, ilev_var, ilev.data());
           if (error.empty()) {
@@ -933,13 +933,13 @@ std::expected<void, std::string> WriteFrame(
           error = "次历史文件里没有 mtime";
         } else {
           record = time_count;
-          // output.F:298：第一份次历史的第二帧（nsech==2）重进 define，
-          // 把回显帧时还没有数据的诊断补定义上。更后面的帧不再重进。
+          // output.F:298: on the second frame of the first secondary history (nsech==2), re-enter
+          // define mode to add diagnostics that had no data on the echo frame. Subsequent frames do not re-enter.
           std::vector<size_t> redefine;
           for (size_t n = 0; n < names.size(); ++n) {
             const Entry* entry = FindEntry(names[n]);
             if (entry == nullptr) {
-              // 建文件时已经警告过一次，这里静默跳过（同上）。
+              // Already warned once at file creation; skip silently here (as above).
               continue;
             }
             if (!HasSlab(*entry, sources)) {
@@ -998,7 +998,7 @@ std::expected<void, std::string> WriteFrame(
         }
       }
     }
-    // mtime 与主历史一样每帧都写；它不属于「新序列才定义」的那批坐标。
+    // mtime is written on every frame like primary history; it is not one of the new-series-only coordinates.
     if (error.empty()) {
       const int mtime[4] = {when.day, when.hour, when.minute, when.second};
       const size_t start[2] = {record, 0};
@@ -1033,7 +1033,7 @@ std::expected<void, std::string> WriteFrame(
     const std::vector<Real> slab =
         SlabFor<Real>(*entry, sources, time_level, grid, domain);
     if (MagneticAxis(entry->axis)) {
-      // 磁网格场在每个秩上都是整域的同一份，只由 0 号写一次。
+      // Magnetic-grid fields are full-domain and identical on every rank, so only rank 0 writes them.
       if (rank == 0 && written[n] != 0) {
         const int nmlonp1 = grid.Nmlonp1();
         const int nmlat = grid.Nmlat();

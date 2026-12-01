@@ -10,7 +10,7 @@ namespace {
 
 constexpr int kNmonth = 12;
 constexpr int kNhour = 24;
-// 非闰年各月月中，以及下一年 1 月月中（380 = 349+31）。
+// Mid-month day of year for non-leap years, plus mid-January of the next year (380 = 349+31).
 constexpr int kMonthDay[13] = {15,  46,  74,  105, 135, 166, 196,
                                227, 258, 288, 319, 349, 380};
 
@@ -84,7 +84,7 @@ void BlendMonth(const std::vector<double>& cur, const std::vector<double>& nxt,
 struct MonthWeight {
   int mon_cur = 1;
   int mon_nxt = 1;
-  int mode = 0;  // 0 插值，1 用当月，2 用下月
+  int mode = 0;  // 0: interpolate, 1: use current month, 2: use next month
   double frac = 0.0;
 };
 
@@ -259,7 +259,7 @@ GswmModelField PlaceGswmOnModelGrid(const GswmSample& sample) {
       for (int i = 0; i < nlon; ++i) {
         (*dst)[Index2(nlonp4, j, i + 2)] = src[Index2(nlon, j, i)];
       }
-      // 模式经度 1,2 ← nlon+1, nlon+2；nlon+3, nlon+4 ← 3, 4。下标从 0 起。
+      // Model longitudes 1,2 <- nlon+1, nlon+2; nlon+3, nlon+4 <- 3, 4 (0-based).
       (*dst)[Index2(nlonp4, j, 0)] = (*dst)[Index2(nlonp4, j, nlon)];
       (*dst)[Index2(nlonp4, j, 1)] = (*dst)[Index2(nlonp4, j, nlon + 1)];
       (*dst)[Index2(nlonp4, j, nlon + 2)] = (*dst)[Index2(nlonp4, j, 2)];

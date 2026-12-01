@@ -8,18 +8,18 @@
 
 namespace tiegcm {
 
-// getgpi 只补 namelist 没写的那些指数。写了常值的保持不动。
+// getgpi only fills indices not specified in the namelist; constant overrides are left unchanged.
 struct GpiNeed {
   bool f107 = false;
   bool f107a = false;
   bool power = false;
   bool ctpoten = false;
-  // rd_kp /= spval 时 Kp 用这个常值，不再对 3 小时 Kp 插值。
+  // When rd_kp /= spval, Kp uses this constant instead of interpolating 3-hourly Kp.
   bool kp_constant = false;
   double kp = 0;
 };
 
-// advance.F:292-302 的派生式。给 kp 时间序列时也走这两个。
+// Derived formulas from advance.F:292-302; also used when a Kp time series is given.
 [[nodiscard]] double HpFromKp(double kp);
 [[nodiscard]] double CtpotenFromKp(double kp);
 
@@ -31,8 +31,9 @@ struct GpiSample {
   double fkp = 0;
 };
 
-// gpi.F 的 rdgpi / getgpi。f107 用当天前后各两天、正午对齐的四点插值；
-// power 与 ctpoten 由插到当前时刻的 3 小时 Kp 用 hp_from_kp、ctpoten_from_kp 算出。
+// rdgpi / getgpi from gpi.F. f107 uses 4-point noon-aligned interpolation over
+// +-2 days around the current day; power and ctpoten are derived from 3-hourly Kp
+// interpolated to the current time via hp_from_kp and ctpoten_from_kp.
 class GpiTable {
  public:
   [[nodiscard]] static std::expected<GpiTable, std::string> Load(

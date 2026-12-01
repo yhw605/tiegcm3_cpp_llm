@@ -242,7 +242,7 @@ TEST(AmieLoad, NetcdfRoundTripFeedsTheSameSample) {
   EXPECT_EQ(loaded->latp1, 2);
   EXPECT_EQ(loaded->north.pot[0], 1.0);
   EXPECT_EQ(loaded->north.pot[3], 4.0);
-  // dlat = (80-60)/(2-1) = 20，ithmx = int(90/20)+1 = 5，jmxm = 9。
+  // dlat = (80-60)/(2-1) = 20, ithmx = int(90/20)+1 = 5, jmxm = 9.
   EXPECT_EQ(loaded->ithmx, 5);
   EXPECT_EQ(loaded->jmxm, 9);
 }

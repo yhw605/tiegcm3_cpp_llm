@@ -20,8 +20,8 @@
 namespace tiegcm {
 namespace {
 
-// slab 精度分派（secondary 的 sech_nbyte=8 用 double；primary 恒 float）。
-// Fortran 的 deflbc 次历史分支同口径（nchist.F:2388-2396）。
+// Slab precision dispatch (secondary uses double for sech_nbyte=8; primary always uses float).
+// Matches Fortran's deflbc secondary history branch (nchist.F:2388-2396).
 inline MPI_Datatype MpiReal(const float*) { return MPI_FLOAT; }
 inline MPI_Datatype MpiReal(const double*) { return MPI_DOUBLE; }
 
@@ -46,7 +46,7 @@ constexpr const char* kLbcLong[] = {
 };
 constexpr const char* kLbcUnits[] = {"K", "cm/s", "cm/s", "K", "cm/s", "cm/s"};
 
-// nchist.F define_ncfile：14 条文件名变量，空串写成 "[none]"。
+// nchist.F define_ncfile: 14 filename variables; empty string is written as "[none]".
 struct FileVar {
   const char* name;
   const char* long_name;
@@ -130,7 +130,7 @@ constexpr ConstantScalar kConstantScalars[] = {
      "constant used in the model, independent of height", &HistoryNotes::grav},
 };
 
-// 文件名字段的固定长度。参考文件里 filelen=1024（nchist.F 的 mxlen_filename）。
+// Fixed length of filename fields. Reference files use filelen=1024 (mxlen_filename in nchist.F).
 constexpr std::size_t kFileLen = 1024;
 
 std::string EnsureDim(const int ncid, const char* name,
@@ -166,7 +166,7 @@ std::string PutFileName(const int ncid, const int var, const std::size_t record,
   return {};
 }
 
-// util.F datetime：date_and_time 的 YYYYMMDD / HHMMSS 排成 MM/DD/YY HH:MM:SS。
+// util.F datetime: formats date_and_time YYYYMMDD / HHMMSS as MM/DD/YY HH:MM:SS.
 std::string WriteStamp() {
   const std::time_t now = std::time(nullptr);
   std::tm local{};
@@ -193,7 +193,7 @@ std::string AttributeText(int ncid, int var, const char* name) {
   return text;
 }
 
-// nchist.F nc_fileinfo：每帧重进 define，用首末帧的 year/day/mtime 拼 contents。
+// nchist.F nc_fileinfo: re-enters define mode per frame and builds contents from first/last frame year/day/mtime.
 std::string UpdateContents(int ncid, size_t record) {
   int year_var = -1;
   int day_var = -1;
@@ -336,8 +336,8 @@ std::string DefineFixedHistory(const int ncid, const Grid& grid,
         nc_inq_dimid(ncid, "lon", &lon_id) != NC_NOERR) {
       return "定义下边界时缺 time/lat/lon";
     }
-    // deflbc：主历史恒 double；次历史 sech_nbyte=4→float、8→double。
-    // 主历史不看 sech_nbyte（Fortran def_lbc 主历史分支恒 NF_DOUBLE）。
+    // deflbc: primary history always uses double; secondary uses float for sech_nbyte=4 and double for 8.
+    // Primary history ignores sech_nbyte (Fortran def_lbc primary branch always uses NF_DOUBLE).
     const bool is_secondary = std::strcmp(history_type, "secondary") == 0;
     const int lbc_type =
         (!is_secondary || sech_nbyte == 8) ? NC_DOUBLE : NC_FLOAT;
@@ -354,8 +354,8 @@ std::string DefineFixedHistory(const int ncid, const Grid& grid,
       PutText(ncid, lbc_ids[i], "units", kLbcUnits[i]);
       PutText(ncid, lbc_ids[i], "coordinates", "LBC");
     }
-    // deflbc 对这三个名字直接 return，不写 long_name。类型与六个面同口径：
-    // 主历史恒 double，次历史随 sech_nbyte。
+    // deflbc returns immediately for these three names without writing long_name. Type matches the six LBC fields:
+    // always double for primary history, following sech_nbyte for secondary history.
     if (lower->gzigm1 != nullptr || lower->gzigm2 != nullptr ||
         lower->gnsrhs != nullptr) {
       if (lower->gzigm1 == nullptr || lower->gzigm2 == nullptr ||
@@ -391,7 +391,7 @@ std::string DefineFixedHistory(const int ncid, const Grid& grid,
   if (!notes.potential_model.empty()) {
     PutText(ncid, NC_GLOBAL, "potential_model", notes.potential_model.c_str());
   }
-  // 没开时钟的短测试文件不写这批路径和日期，避免给它们编一个主机名。
+  // Skip these path and date attributes for short test files without a clock so we don't fabricate a hostname.
   if (notes.step_seconds > 0) {
     PutText(ncid, NC_GLOBAL, "create_date", WriteStamp().c_str());
     PutText(ncid, NC_GLOBAL, "run_type", "initial");
@@ -643,8 +643,8 @@ std::string DefineHistoryClock(const int ncid, const int time_dim,
   PutText(ncid, ntask_var, "long_name", "Number of MPI tasks");
   PutText(ncid, mage_var, "long_name", "1 if coupled with MAGE, 0 otherwise");
 
-  // nchist.F:1618-1745。write_date 的第一维在 C 序里是 time（最慢），datelen
-  // 是 24。没接潮汐 namelist 时 dtide/sdtide 按 input.F 的缺省写成 0。
+  // nchist.F:1618-1745. First dimension of write_date in C order is time (slowest), datelen is 24.
+  // When no tide namelist is attached, dtide/sdtide default to 0 per input.F.
   int datelen = 0;
   int dtide_dim = 0;
   int sdtide_dim = 0;
@@ -794,9 +794,9 @@ std::string WriteHistoryClock(const int ncid, const std::size_t record,
     return "历史帧早于运行起点";
   }
   const double time_value = static_cast<double>(seconds);
-  // §7-13：主循环已把年份折进 ModelTime.year（loop.cc），有值直接用；
-  // day 仍以 CalendarOf 的折叠值为准（ModelTime.day 保持 unwrapped，落格/iter
-  // 不动）；旧单测手造的 ModelTime year==0 时年份回退到现算（行为不变）。
+  // §7-13: main loop already folds year into ModelTime.year (loop.cc), use it directly when non-zero;
+  // day still uses CalendarOf's folded value (ModelTime.day stays unwrapped so grid/iter remain untouched);
+  // falls back to recomputing year when ModelTime.year==0 from legacy hand-constructed unit tests (unchanged behavior).
   const CalendarState cal =
       CalendarOf(CalendarState{notes.start_year, notes.start.day}, when.day,
                  notes.calendar_advance != 0);

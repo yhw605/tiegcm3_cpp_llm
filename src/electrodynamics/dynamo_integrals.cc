@@ -10,7 +10,8 @@
 namespace tiegcm {
 namespace {
 
-// 1-based 访问器（行主序扁平存储）。二维量始终是整域；三维的磁纬行号过 `MagWindow`。
+// 1-based accessor (row-major flat storage). 2D quantities are always full-domain;
+// 3D magnetic latitude row indices go through `MagWindow`.
 struct Acc {
   int nmlonp1 = 0, nmlev = 0;
   MagWindow w;
@@ -30,10 +31,11 @@ struct Acc {
 
 }  // namespace
 
-// 逐磁纬列的 fieldline 累加段（pdynamo.F:861-1080）：只写 jb..je 那几行的
-// zigm11/zigm22/zigmc/zigm2/zigm1/rim1/rim2。第 (i,j) 列只读同一列的输入（层剖面、
-// 该行几何、赤道 meq 剖面），带与带之间没有依赖，所以可以按磁纬分给多个 rank；
-// 两极与赤道行本来就被 continue 跳过，由后面的 complete_integrals 统一填。
+// Per-magnetic-latitude fieldline accumulation (pdynamo.F:861-1080): writes only rows
+// jb..je of zigm11/zigm22/zigmc/zigm2/zigm1/rim1/rim2. Column (i,j) reads only its own
+// inputs (level profiles, row geometry, equatorial meq profiles), with no cross-band
+// dependencies, so magnetic latitude bands can be split across ranks; the poles and
+// equatorial row are skipped via continue and filled later by complete_integrals.
 void DynamoFieldlineRawBand(const DynamoIntegralInput& in, const int jb,
                             const int je, DynamoIntegralFields* f) {
   const int nmlat = in.nmlat;
@@ -284,7 +286,7 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
   }
 
   const Acc a{nmlonp1, nmlev, in.mag_window, nmlath};
-  // 3D 场按窗口计数（整域时 rows()==0 → nmlat）。
+  // 3D fields are sized by window (for full domain, rows()==0 -> nmlat).
   const int nrow3 = in.mag_window.rows() > 0 ? in.mag_window.rows() : nmlat;
   const std::size_t n3 = static_cast<std::size_t>(nmlonp1) * nrow3 *
                          static_cast<std::size_t>(nmlev);
@@ -323,11 +325,12 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
     }
   }
 
-  // 每个 rank 只累加自己那条磁纬带（带与带之间无依赖，见 DynamoFieldlineRawBand 的
-  // 注释与 test_integrals 的逐位护网），累加完用一次 Allgatherv 把七份二维原始结果
-  // 拼回——一份是 nmlonp1×nmlat ≈ 63 KB，比「把七份整域三维场发给所有人」小两个数量级。
-  // 折叠（赤道边值、corfac、两极外推、周期列）需要整域的行，拼回之后每个 rank 自己
-  // 跑一遍，算术与串行那份同序。
+  // Each rank accumulates only its own magnetic-latitude band (bands are independent; see
+  // DynamoFieldlineRawBand comment and test_integrals bit-identity guard), then one Allgatherv
+  // assembles the seven 2D raw outputs—one field is nmlonp1*nmlat ~= 63 KB, two orders of
+  // magnitude smaller than broadcasting seven full-domain 3D fields to everyone.
+  // Folding (equatorial BCs, corfac, polar extrapolation, periodic column) needs full-domain
+  // rows, so each rank runs it after assembly with identical arithmetic order to serial.
   int mpi_size = 1;
   int mpi_rank = 0;
   LocalComm(&mpi_size, &mpi_rank);
@@ -341,7 +344,7 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
   f.rim1.assign(n2, 0.0);
   f.rim2.assign(n2, 0.0);
   f.zigm1.assign(n2, 0.0);
-  // feq_jpm1：nmlonp1*2*7；fpole_jpm2：nmlonp1*4*7（rhspde 复用）。
+  // feq_jpm1: nmlonp1*2*7; fpole_jpm2: nmlonp1*4*7 (reused by rhspde).
   f.feq_jpm1.assign(static_cast<std::size_t>(nmlonp1) * 2 * 7, 0.0);
   f.fpole_jpm2.assign(static_cast<std::size_t>(nmlonp1) * 4 * 7, 0.0);
 
@@ -388,14 +391,14 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
     }
   }
 
-  // ---- complete_integrals（pdynamo.F:1246-1670，串行等价）----
-  // 七场指针表，便于对折叠/周期/极值统一处理。
+  // ---- complete_integrals (pdynamo.F:1246-1670, serial equivalent) ----
+  // Pointer table for the 7 fields to handle folding/periodic/polar values uniformly.
   std::vector<double*> flds = {&f.zigm11[0], &f.zigm22[0], &f.zigmc[0],
                                &f.zigm2[0],  &f.rim1[0],   &f.rim2[0],
                                &f.zigm1[0]};
 
-  // 赤道边值（feq_jpm1：index1=eq+1、index2=eq-1；含周期列）。
-  // feq_jpm1 缓存 fieldline 原值（未经 corfac/折叠），供 rhspde 复用。
+  // Equatorial boundary values (feq_jpm1: index1=eq+1, index2=eq-1; includes periodic col).
+  // feq_jpm1 caches raw fieldline values (before corfac/folding) for reuse by rhspde.
   {
     std::vector<double> feq1(7), feq2(7);
     for (int i = 1; i <= nmlonp1; ++i) {
@@ -414,7 +417,7 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
       f.rim1[a.i2(i, nmlath)] = c_h * (feq1[4] + feq2[4]);
       f.rim2[a.i2(i, nmlath)] = c_h * (feq1[5] + feq2[5]);
       f.zigm1[a.i2(i, nmlath)] = c_h * (feq1[6] + feq2[6]);
-      // Cowling 边界条件（Richmond 1995 eq.5.30）
+      // Cowling boundary condition (Richmond 1995 eq. 5.30)
       const double z2 = f.zigm2[a.i2(i, nmlath)];
       const double zc = f.zigmc[a.i2(i, nmlath)];
       const double z22 = f.zigm22[a.i2(i, nmlath)];
@@ -423,7 +426,7 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
     }
   }
 
-  // corfac 缩放（j=2..nmlat-1，跳过两极）。
+  // corfac scaling (j=2..nmlat-1, skipping both poles).
   for (int j = 2; j <= nmlat - 1; ++j) {
     const double corfac = in.rcos0s[j - 1] / in.dt1dts[j - 1];
     for (int i = 1; i <= nmlonp1; ++i) {
@@ -434,8 +437,8 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
     }
   }
 
-  // 极值（fpole_jpm2：1=j2, 2=j3, 3=j(nmlat-1), 4=j(nmlat-2)；corfac 之后取）。
-  // 缓存供 rhspde 复用（rim2 跨极反对称）。所有 7 场、i=1..nmlonp1。
+  // Polar values (fpole_jpm2: 1=j2, 2=j3, 3=j(nmlat-1), 4=j(nmlat-2); taken after corfac).
+  // Cached for reuse by rhspde (rim2 is antisymmetric across the pole). All 7 fields, i=1..nmlonp1.
   {
     const int pband[4] = {2, 3, nmlat - 1, nmlat - 2};
     for (int b = 0; b < 4; ++b) {
@@ -448,13 +451,13 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
     }
   }
 
-  // 极值（fpole_jpm2：1=j2, 2=j3, 3=j(nmlat-1), 4=j(nmlat-2)；corfac 之后取）。
-  // 4 阶外推：pole = (4*avg(band1) - avg(band2))/3；对 rim 取跨极反对称平均。
+  // Polar values (fpole_jpm2: 1=j2, 2=j3, 3=j(nmlat-1), 4=j(nmlat-2); taken after corfac).
+  // 4th-order extrapolation: pole = (4*avg(band1) - avg(band2))/3; antisymmetric cross-pole average for rim.
   const int zidx[5] = {0, 1, 2, 3, 6};  // zigm11,zigm22,zigmc,zigm2,zigm1
   for (int hemi = 0; hemi < 2; ++hemi) {
-    const int jpole = (hemi == 0) ? 1 : nmlat;   // 目标极行
-    const int b1 = (hemi == 0) ? 2 : nmlat - 1;  // band1（近极 1 格）
-    const int b2 = (hemi == 0) ? 3 : nmlat - 2;  // band2（近极 2 格）
+    const int jpole = (hemi == 0) ? 1 : nmlat;   // target polar row
+    const int b1 = (hemi == 0) ? 2 : nmlat - 1;  // band1 (1 cell from pole)
+    const int b2 = (hemi == 0) ? 3 : nmlat - 2;  // band2 (2 cells from pole)
     for (int n = 0; n < 5; ++n) {
       const int fi = zidx[n];
       double s1 = 0.0, s2 = 0.0;
@@ -484,8 +487,8 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
     before_fold->zigm1 = f.zigm1;
   }
 
-  // 折叠南半球到北半球（north(j) += south(nmlat+1-j)，j=nmlath..nmlat；
-  // 赤道 j=nmlath 自加即 ×2）。
+  // Fold southern hemisphere onto northern hemisphere (north(j) += south(nmlat+1-j),
+  // j=nmlath..nmlat; equator j=nmlath adds to itself, i.e. *2).
   for (int j = nmlath; j <= nmlat; ++j) {
     const int jc = nmlat + 1 - j;
     for (int n = 0; n < 7; ++n) {
@@ -495,14 +498,14 @@ std::expected<DynamoIntegralFields, std::string> DynamoFieldlineIntegrals(
     }
   }
 
-  // 经度周期列：col nmlonp1 = col 1。
+  // Longitude periodic column: col nmlonp1 = col 1.
   for (int n = 0; n < 7; ++n) {
     for (int j = 1; j <= nmlat; ++j) {
       flds[n][a.i2(nmlonp1, j)] = flds[n][a.i2(1, j)];
     }
   }
 
-  // 北半球 zigmc 变号（j>=nmlath）。
+  // Flip sign of zigmc in northern hemisphere (j >= nmlath).
   for (int j = nmlath; j <= nmlat; ++j) {
     for (int i = 1; i <= nmlonp1; ++i) {
       f.zigmc[a.i2(i, j)] = -f.zigmc[a.i2(i, j)];
@@ -517,7 +520,7 @@ std::expected<std::vector<double>, std::string> DynamoRhs(
   const int nmlat = in.nmlat;
   const int nmlon = in.nmlon;
   const int nmlonp1 = nmlon + 1;
-  const int jlateq = (nmlat + 1) / 2;  // = nmlath（磁赤道行）
+  const int jlateq = (nmlat + 1) / 2;  // = nmlath (magnetic equator row)
 
   if (nmlat < 3 || nmlon < 2) {
     return std::unexpected("DynamoRhs: 网格过小");
@@ -540,20 +543,20 @@ std::expected<std::vector<double>, std::string> DynamoRhs(
   const double dlatm = kPiDyn / static_cast<double>(nmlat - 1);
   const double dlonm = 2.0 * kPiDyn / static_cast<double>(nmlon);
 
-  // tint1(j) = cos(-pi/2 + (j-1)*dlatm)，1-based。
+  // tint1(j) = cos(-pi/2 + (j-1)*dlatm), 1-based.
   std::vector<double> tint1(nmlat + 1);
   for (int j = 1; j <= nmlat; ++j) {
     tint1[j] = std::cos(-kPiDyn / 2.0 + (j - 1) * dlatm);
   }
 
-  // rim1 的经度周期晕点（rhspde 前 mp_mag_halos 设置）：
-  //   i=0 -> col nmlon；i=nmlonp1+1 -> col 2。
+  // Longitude periodic halos of rim1 (set by mp_mag_halos before rhspde):
+  //   i=0 -> col nmlon; i=nmlonp1+1 -> col 2.
   auto rim1h = [&](int i, int j) -> double {
     if (i == 0) return in.rim1[a.i2(nmlon, j)];
     if (i == nmlonp1 + 1) return in.rim1[a.i2(2, j)];
     return in.rim1[a.i2(i, j)];
   };
-  // feq(i,b,n)/fpole(i,b,n) 访问器（1-based b、n）。
+  // feq(i,b,n)/fpole(i,b,n) accessors (1-based b, n).
   auto feq = [&](int i, int b, int n) -> double {
     return in.feq_jpm1[(static_cast<std::size_t>(i - 1) * 2 + (b - 1)) * 7 +
                        (n - 1)];
@@ -563,9 +566,9 @@ std::expected<std::vector<double>, std::string> DynamoRhs(
                          (n - 1)];
   };
 
-  std::vector<double> rhs(n2, 0.0);  // rhs_nhem（南半球保持 0）
+  std::vector<double> rhs(n2, 0.0);  // rhs_nhem (southern hemisphere stays 0)
 
-  // rim2 在 npole-1（跨极折叠）与磁赤道：
+  // rim2 at npole-1 (folded across pole) and magnetic equator:
   std::vector<double> rim2_npm1(nmlonp1), rim2_meq(nmlonp1);
   for (int i = 1; i <= nmlonp1; ++i) {
     rim2_npm1[i - 1] = fpole(i, 3, 6) + fpole(i, 1, 6);
@@ -575,13 +578,13 @@ std::expected<std::vector<double>, std::string> DynamoRhs(
 
   for (int j = 1; j <= nmlat; ++j) {
     if (j == nmlat) {
-      // 北极（经度冗余）：常数 = -2/nmlon * sum(rim2_npm1) / tint1(nmlat-1)
+      // North pole (redundant in longitude): const = -2/nmlon * sum(rim2_npm1) / tint1(nmlat-1)
       double s = 0.0;
       for (int i = 1; i <= nmlon; ++i) s += rim2_npm1[i - 1];
       const double val = -2.0 / nmlon * s / tint1[nmlat - 1];
       for (int i = 1; i <= nmlonp1; ++i) rhs[a.i2(i, j)] = val;
     } else if (j == jlateq) {
-      // 磁赤道边界条件：
+      // Magnetic equator boundary condition:
       std::vector<double> rim2_eqp1(nmlonp1), zigm22_meq(nmlonp1),
           zigmc_meq(nmlonp1), zigm2_meq(nmlonp1), rim1_meq(nmlonp1),
           rim2_tmp(nmlonp1);
@@ -598,7 +601,7 @@ std::expected<std::vector<double>, std::string> DynamoRhs(
         rim1_meq[i - 1] -= (zigm2_meq[i - 1] - zigmc_meq[i - 1]) /
                            zigm22_meq[i - 1] * rim2_tmp[i - 1];
         rim1_meq[i - 1] /= in.dt1dts[j - 1];
-        rim1_meq[i - 1] *= 2.0;  // 赤道自折叠
+        rim1_meq[i - 1] *= 2.0;  // Equatorial self-folding
       }
       for (int i = 1; i <= nmlonp1; ++i) {
         double dlon;
@@ -616,7 +619,7 @@ std::expected<std::vector<double>, std::string> DynamoRhs(
         rhs[a.i2(i, j)] = dlon + dlat;
       }
     } else if (j > jlateq) {
-      // 北半球（非极非赤道）；南半球保持 0。
+      // Northern hemisphere (non-pole, non-equator); southern hemisphere stays 0.
       for (int i = 1; i <= nmlonp1; ++i) {
         double val = 1.0 / (dlonm * tint1[j]) * 0.5 *
                      (rim1h(i + 1, j) - rim1h(i - 1, j));
@@ -634,10 +637,10 @@ std::expected<std::vector<double>, std::string> DynamoRhs(
     }
   }
 
-  // 乘地球半径的米数。Fortran 写 rhs *= r0*1e-2，其中 cons 的 r0 是 cm
-  // （6.46122e8），乘积为 6.46122e6 m。这里的 r0 是 km，同一米数是 r0*1e3。
-  // 场线长度在 km 下比 cm 小 1e5，rim 与 zigm 同比例，在 φ = rhs/coef 里相消；
-  // 这一步若仍乘 r0*1e-2，低纬风生特解会小 1e5。
+  // Multiply by Earth radius in meters. Fortran writes rhs *= r0*1e-2 where cons r0 is in cm
+  // (6.46122e8), giving 6.46122e6 m. Here r0 is in km, so meters is r0*1e3.
+  // Field-line length in km is 1e5 smaller than in cm, so rim and zigm scale identically and
+  // cancel in phi = rhs/coef; if multiplied by r0*1e-2 here, the low-lat wind dynamo solution would be 1e5 too small.
   for (double& v : rhs) v *= in.r0 * 1.0e3;
 
   return rhs;
@@ -651,17 +654,17 @@ std::vector<double> RhsNhemToGlb(const std::vector<double>& rhs_nhem, int nmlat,
   std::vector<double> rhs_glb(static_cast<std::size_t>(nmlonp1) * nmlat, 0.0);
   for (int j = 1; j <= nmlat; ++j) {
     if (j == nmlat) {
-      // 北极 -> 赤道行
+      // North pole -> equator row
       for (int i = 1; i <= nmlonp1; ++i) {
         rhs_glb[a.i2(i, jlateq)] = rhs_nhem[a.i2(i, j)];
       }
     } else if (j == jlateq) {
-      // 赤道 -> 南极行
+      // Equator -> south pole row
       for (int i = 1; i <= nmlonp1; ++i) {
         rhs_glb[a.i2(i, 1)] = rhs_nhem[a.i2(i, j)];
       }
     } else if (j > jlateq) {
-      // 北半球 -> 南半球索引
+      // Northern hemisphere -> southern hemisphere index
       const int jj = j - jlateq + 1;
       for (int i = 1; i <= nmlonp1; ++i) {
         rhs_glb[a.i2(i, jj)] = rhs_nhem[a.i2(i, j)];

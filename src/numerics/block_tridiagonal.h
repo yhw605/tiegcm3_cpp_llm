@@ -5,7 +5,7 @@
 
 namespace tiegcm {
 
-// 2×2 块。a[row][col]，行、列都从 0 起。
+// 2x2 block: a[row][col], 0-based row and column indices.
 struct Block2 {
   double a[2][2] = {};
 };
@@ -14,10 +14,10 @@ struct Rhs2 {
   double v[2] = {};
 };
 
-// duv.F 的 blktri。每个经度一条块三对角，块是 2×2。
-// 数组按 (k, i) 列主序，长度 (lev1-lev0+1)*(lon1-lon0+1)。
-// 只改经度内部点上 k = lev0 .. lev1-1 的 x。lon0==1 时从 3 起，
-// 东端到达 lon_max 时停在 lon_max-2。
+// duv.F blktri: one 2x2 block-tridiagonal system per longitude.
+// Arrays are column-major in (k, i) with length (lev1-lev0+1)*(lon1-lon0+1).
+// Updates x only at interior longitudes for k = lev0 .. lev1-1: starts at 3
+// when lon0==1, and stops at lon_max-2 when reaching the eastern end lon_max.
 void SolveBlockTridiagonal(std::span<const Block2> a, std::span<const Block2> b,
                            std::span<const Block2> c, std::span<const Rhs2> f,
                            std::span<Rhs2> x, int lev0, int lev1, int lon0,

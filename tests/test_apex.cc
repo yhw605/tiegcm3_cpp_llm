@@ -1,5 +1,6 @@
-// apex Fortran 后端：偶极极位置、磁场合量范围、倾角与 q2g 往返，
-// 以及外部 IGRF 系数表的注入（写死表 vs 注入表）。
+// apex Fortran backend: dipole pole position, field magnitude range, inclination,
+// q2g round-trip, and injection of external IGRF coefficient tables (hardcoded vs
+// injected table).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -24,8 +25,8 @@ namespace {
 
 using tiegcm::testing::kRtd;
 
-// 一天算例的 apex 配置：nlat=72 -> nlatp1=73；nlon=144 -> nlonp2=146。
-// 高度层 90/170 km，评估点 alt=hr=hs=130 km，date=2002+81/366。
+// One-day run apex config: nlat=72 -> nlatp1=73; nlon=144 -> nlonp2=146.
+// Altitude levels 90/170 km, evaluation point alt=hr=hs=130 km, date=2002+81/366.
 class ApexFortranBackendTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -55,7 +56,7 @@ class ApexFortranBackendTest : public ::testing::Test {
   std::vector<double> gpalt_;
 };
 
-// 逐点磁场扫描的汇总量。
+// Summary statistics for pointwise magnetic field scan.
 struct FieldSummary {
   double bmin = std::numeric_limits<double>::infinity();
   double bmax = -std::numeric_limits<double>::infinity();
@@ -63,8 +64,8 @@ struct FieldSummary {
   double dip_absmax = -std::numeric_limits<double>::infinity();
   double xlatm_min = std::numeric_limits<double>::infinity();
   double xlatm_max = -std::numeric_limits<double>::infinity();
-  double b_equator = 0.0;  // 地理赤道 (j=nlatp1/2, i=0)
-  double b_pole = 0.0;     // 地理北极 (j=nlatp1-1, i=0)
+  double b_equator = 0.0;  // Geographic equator (j=nlatp1/2, i=0)
+  double b_pole = 0.0;     // Geographic north pole (j=nlatp1-1, i=0)
   int mall_failures = 0;
   int non_positive_bmod = 0;
   int out_of_range_xlatm = 0;
@@ -111,11 +112,11 @@ FieldSummary ScanField(tiegcm::ApexFortranBackend& apex,
 }  // namespace
 
 TEST_F(ApexFortranBackendTest, SetupSucceeds) {
-  SUCCEED();  // 断言在 SetUp 里，Setup 失败即整个 fixture 失败。
+  SUCCEED();  // Assertions are in SetUp; Setup failure fails the entire fixture.
 }
 
 TEST_F(ApexFortranBackendTest, DipolePoleMatches2002Epoch) {
-  // 地磁偶极北极：2002 年约 79.7°N, 71.8°W -> colat≈10.3°, elon≈288°E。
+  // Geomagnetic dipole north pole: ~79.7°N, 71.8°W in 2002 -> colat≈10.3°, elon≈288°E.
   const tiegcm::DipolePole pole = apex_.Pole(date_);
   EXPECT_GT(pole.colat, 8.0);
   EXPECT_LT(pole.colat, 13.0);
@@ -132,7 +133,7 @@ TEST_F(ApexFortranBackendTest, FieldMagnitudeRangesAndPoleExceedsEquator) {
   EXPECT_EQ(s.mall_failures, 0) << "apex_mall 有返回非零 ier 的点";
   EXPECT_EQ(s.non_positive_bmod, 0) << "bmod 存在非正或非有限的点";
 
-  // 130 km 上 |B| 约 0.2(赤道)..0.55(极区) 高斯。
+  // At 130 km, |B| is ~0.2 (equator) .. 0.55 (polar) Gauss.
   EXPECT_GT(s.bmin, 0.15) << "bmod 最小值 " << s.bmin;
   EXPECT_LT(s.bmax, 0.75) << "bmod 最大值 " << s.bmax;
   EXPECT_GT(s.b_pole, 1.5 * s.b_equator)
@@ -143,7 +144,7 @@ TEST_F(ApexFortranBackendTest, InclinationAndModifiedApexLatitudeArePhysical) {
   const FieldSummary s = ScanField(apex_, gplat_, gplon_, alt_);
   ASSERT_EQ(s.mall_failures, 0);
 
-  // 磁赤道倾角近 0，极区近 ±90。
+  // Dip angle near 0 at magnetic equator, near ±90 in polar regions.
   EXPECT_LT(s.dip_absmin, 15.0) << "最小 |倾角| 未接近磁赤道";
   EXPECT_GT(s.dip_absmax, 75.0) << "最大 |倾角| 未接近极区";
 
@@ -151,7 +152,7 @@ TEST_F(ApexFortranBackendTest, InclinationAndModifiedApexLatitudeArePhysical) {
   EXPECT_LE(s.xlatm_min, s.xlatm_max);
 }
 
-// q2g <-> mall 往返：准偶极点 -> 测地 -> 准偶极，应回到原点。
+// q2g <-> mall round-trip: quasi-dipole -> geodetic -> quasi-dipole should return to origin.
 TEST_F(ApexFortranBackendTest, Q2gRoundTripRecoversQuasiDipoleCoordinates) {
   double rt_lat = 0.0;
   double rt_lon = 0.0;
@@ -175,7 +176,7 @@ TEST_F(ApexFortranBackendTest, Q2gRoundTripRecoversQuasiDipoleCoordinates) {
 
 namespace {
 
-// 整个地理网格的 |B|（nT），按 j、i 顺序摊平，用来比对注入与写死两条路径。
+// Flattened |B| (nT) over the full geographic grid in j, i order to compare injected vs hardcoded paths.
 std::vector<double> SweepFieldMagnitude(tiegcm::ApexFortranBackend& apex,
                                         const std::vector<double>& gplat,
                                         const std::vector<double>& gplon,
@@ -191,7 +192,7 @@ std::vector<double> SweepFieldMagnitude(tiegcm::ApexFortranBackend& apex,
   return out;
 }
 
-// 两条路径逐点的最大 |Δ|（nT）。
+// Pointwise max |Δ| (nT) between the two paths.
 double MaxDifference(const std::vector<double>& a,
                      const std::vector<double>& b) {
   double worst = 0.0;
@@ -203,8 +204,9 @@ double MaxDifference(const std::vector<double>& a,
 
 }  // namespace
 
-// 注入外部 IGRF 系数表：2002 年 apex 写死的表与官方文件同精度，默认路径（pin 的
-// 文件）与显式退回写死表两条路径的场应几乎完全一致。
+// Inject external IGRF coefficient table: for 2002, apex's hardcoded table has
+// the same precision as the official file, so the default path (pinned file)
+// and explicit fallback to the hardcoded table should produce nearly identical fields.
 TEST_F(ApexFortranBackendTest, InjectedIgrfTableReproducesBuiltinField) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -224,8 +226,9 @@ TEST_F(ApexFortranBackendTest, InjectedIgrfTableReproducesBuiltinField) {
       << date_ << " 年注入路径与写死表不应有可辨差异";
 }
 
-// 不做任何配置时，后端默认用仓库 pin 的官方系数文件（不是 apex.F90 写死的那张表）。
-// 判据是 note：只有注入路径会写它，写死表那条路径永远留空。
+// Without configuration, the backend defaults to the official coefficient file
+// pinned in the repo (not the hardcoded table in apex.F90). Verified via `note`:
+// only the injected path populates it; the hardcoded path always leaves it empty.
 TEST_F(ApexFortranBackendTest, DefaultUsesPinnedIgrfCoeffsFile) {
   tiegcm::ApexFortranBackend fresh;
   ASSERT_EQ(fresh.Setup(2031.0, gplat_, gplon_, gpalt_), 0);
@@ -236,15 +239,16 @@ TEST_F(ApexFortranBackendTest, InjectedIgrfTableCoversYearsBeyondApexTable) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
 
-  // 2025.5 在末历元之后：注入路径按长期变化线性外推并给出提示。
+  // 2025.5 is past the last epoch: injected path linearly extrapolates using secular variation and emits a note.
   apex_.UseIgrfTable(*table);
   ASSERT_EQ(apex_.Setup(2025.5, gplat_, gplon_, gpalt_), 0);
   EXPECT_NE(apex_.note().find("外推"), std::string::npos) << apex_.note();
   const std::vector<double> injected =
       SweepFieldMagnitude(apex_, gplat_, gplon_, alt_);
 
-  // 与写死表的差值只应来自 apex 的 2020 列精度（官方 0.01 nT、apex 0.1 nT）；
-  // 若误用旧世代（如 IGRF-13 的 2020 预估值）会是几十 nT 的量级。
+  // Difference from hardcoded table should only come from apex 2020-column
+  // precision (0.01 nT official vs 0.1 nT in apex); using an outdated generation
+  // (e.g., IGRF-13 2020 preliminary values) would differ by tens of nT.
   apex_.UseApexBuiltinTable();
   ASSERT_EQ(apex_.Setup(2025.5, gplat_, gplon_, gpalt_), 0);
   EXPECT_TRUE(apex_.note().empty()) << apex_.note();
@@ -253,18 +257,19 @@ TEST_F(ApexFortranBackendTest, InjectedIgrfTableCoversYearsBeyondApexTable) {
       1.0)
       << "2025.5 两条路径的场差应在 apex 抄录精度之内";
 
-  // 1899 年不在系数覆盖范围内：Setup 报错并说明原因，而不是像 Fortran 原版
-  // 那样在 cofrm 里直接 stop。
+  // Year 1899 is outside coefficient coverage: Setup reports an error with reason
+  // rather than calling STOP directly inside cofrm as in original Fortran.
   apex_.UseIgrfTable(*table);
   EXPECT_EQ(apex_.Setup(1899.0, gplat_, gplon_, gpalt_), -1);
   EXPECT_NE(apex_.note().find("早于"), std::string::npos) << apex_.note();
   apex_.UseApexBuiltinTable();
 }
 
-// Apex-A 差分对照：C++ 的 DipolePole / SubsolarPoint / SoloGmlon 对 bind
-//（注入 C++ IgrfTable 算出的同一份 gb/gv，生产路径的用法；cube 级别与
-// run_model.cc 的 Setup 一致）。历元覆盖 1990/2002/2016/2021/2029，含闰日与
-// 年末时刻。判据先按逐位写，响了再按项目口径放宽到小 ULP（见 20 号 §6.xx）。
+// Apex-A differential check: C++ DipolePole / SubsolarPoint / SoloGmlon vs bind
+// (using the same gb/gv computed by C++ IgrfTable, matching the production
+// path; cube level matches run_model.cc Setup). Epochs cover 1990/2002/2016/
+// 2021/2029, including leap day and year-end times. Gate starts as bitwise and
+// relaxes to small ULP per project convention if needed (see doc 20 §6.xx).
 TEST(ApexMath, DipolePoleMatchesFortranBind) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -294,8 +299,8 @@ TEST(ApexMath, SunlocMatchesFortranBind) {
     const int year = c[0];
     const int day = c[1];
     const double secs = static_cast<double>(c[2]);
-    // bind 内部的 date 折算（float() 在本构建是 double）：C++ 侧逐字复刻，
-    // 保证两边喂给 IgrfTable::Sample 的是同一个 date。
+    // Replicate bind's internal date conversion verbatim (float() is double in
+    // this build) so both sides pass the exact same date to IgrfTable::Sample.
     const int ih = static_cast<int>(secs / 3600.0);
     const int im = static_cast<int>((secs - ih * 3600.0) / 60.0);
     const double se = secs - ih * 3600.0 - im * 60.0;
@@ -351,8 +356,9 @@ std::array<double, tiegcm::kApexCoefSize> TestGbGv(double date, bool use_gv) {
 
 }  // namespace
 
-// feldg 三种 iflag 对 bind 逐位一致（gb/gv 由 C++ IgrfTable::ApexCoefficients
-// 注入，与生产路径相同；iflag=3 取 gv、babs 换成电位）。
+// All three feldg iflag modes match bind bitwise (gb/gv injected via C++
+// IgrfTable::ApexCoefficients, matching the production path; iflag=3 uses gv
+// and returns potential in place of babs).
 TEST(ApexMath, FeldgMatchesFortranBind) {
   const std::array<double, tiegcm::kApexCoefSize> gb = TestGbGv(2002.5, false);
   const std::array<double, tiegcm::kApexCoefSize> gv = TestGbGv(2002.5, true);
@@ -385,7 +391,7 @@ TEST(ApexMath, FeldgMatchesFortranBind) {
   }
 }
 
-// dipapx 对 bind 逐位一致（含 bhor==0 的早退分支）。
+// dipapx matches bind bitwise (including the bhor==0 early-return branch).
 TEST(ApexMath, DipApexMatchesFortranBind) {
   t_unit_set_dipole(15.0, 288.0);
   const tiegcm::ApexDipoleGeometry dipole =
@@ -404,7 +410,7 @@ TEST(ApexMath, DipApexMatchesFortranBind) {
   }
 }
 
-// convrt/gd2cart 对 bind 逐位一致，外加 iflag=1->3 往返。
+// convrt/gd2cart match bind bitwise, plus iflag=1->3 round-trip.
 TEST(ApexMath, ConvrtMatchesFortranBind) {
   const double lats[] = {40.0, -75.0, 0.0, 89.0, 60.0};
   const double alts[] = {300.0, 100.0, 0.0, 500.0, 20000.0};
@@ -430,7 +436,7 @@ TEST(ApexMath, ConvrtMatchesFortranBind) {
         tiegcm::CylindricalToGeodetic(f_rho, f_z);
     EXPECT_DOUBLE_EQ(back.gdlat_deg, r1) << k;
     EXPECT_DOUBLE_EQ(back.alt_km, r2) << k;
-    // 往返回到起点（1e-9 度 / 1e-6 km，比逐位弱、比物理强）。
+    // Round-trip returns to starting point (1e-9 deg / 1e-6 km; weaker than bitwise, stronger than physical).
     EXPECT_NEAR(back.gdlat_deg, lats[k], 1.0e-9);
     EXPECT_NEAR(back.alt_km, alts[k], 1.0e-6);
     double fx = 0, fy = 0, fz = 0;
@@ -444,9 +450,9 @@ TEST(ApexMath, ConvrtMatchesFortranBind) {
   }
 }
 
-// fint 是二次插值：过三点的二次多项式在节点处精确复现、0.5 处等于手算值。
+// fint is quadratic interpolation: reproduces a quadratic through 3 points at the nodes and matches analytical value at 0.5.
 TEST(ApexMath, QuadInterpMatchesQuadratic) {
-  // 过 (0,1),(1,3),(2,2)：x=0.5 处 = 0.375 + 2.25 - 0.25 = 2.375。
+  // Through (0,1),(1,3),(2,2): at x=0.5, 0.375 + 2.25 - 0.25 = 2.375.
   EXPECT_DOUBLE_EQ(tiegcm::QuadInterp(0.0, 1.0, 2.0, 1.0, 3.0, 2.0, 0.5),
                    2.375);
   EXPECT_DOUBLE_EQ(tiegcm::QuadInterp(0.0, 1.0, 2.0, 1.0, 3.0, 2.0, 0.0), 1.0);
@@ -454,14 +460,15 @@ TEST(ApexMath, QuadInterpMatchesQuadratic) {
   EXPECT_DOUBLE_EQ(tiegcm::QuadInterp(0.0, 1.0, 2.0, 1.0, 3.0, 2.0, 2.0), 2.0);
 }
 
-// itrace 的 Adams 步进器：与 bind 逐点对照。为隔离步进器本身，
-// 每步的场由 Fortran feldg(iflag=2) 现算后同时喂给两边（场的值不参与判定）。
+// itrace Adams stepper: pointwise comparison against bind. To isolate the
+// stepper itself, each step's field is computed via Fortran feldg(iflag=2) and
+// fed identically to both sides (field evaluation is excluded from comparison).
 TEST(ApexMath, ItraceStepMatchesFortranBind) {
   const std::array<double, tiegcm::kApexCoefSize> gb = TestGbGv(2002.5, false);
-  // 起点：C++ GeoToCartesian（已逐位验证）算一次，两边共用。
+  // Start point: computed once via C++ GeoToCartesian (already verified bitwise) and shared.
   double x0 = 0.0, y0 = 0.0, z0 = 0.0;
   tiegcm::GeoToCartesian(50.0, 0.0, 400.0, &x0, &y0, &z0);
-  // sgn 照 linapx 取法：起点 iflag=1 的 zmag 定方向。
+  // sgn follows linapx convention: direction set by zmag from iflag=1 at start point.
   double sx = 0, sy = 0, sz = 0, sb = 0;
   t_unit_feldg(1, 50.0, 0.0, 400.0, &sx, &sy, &sz, &sb);
   const double sgn = (sz <= 0.0) ? 1.0 : -1.0;
@@ -508,8 +515,9 @@ TEST(ApexMath, ItraceStepMatchesFortranBind) {
   }
 }
 
-// fndapx：三段追踪弧定 apex。yapx 由上面的 itrace 驱动链现场追出来
-// （约 10 步、必过 apex），保证输入是真实弧形而非手造点；alt/zmag 取起点。
+// fndapx: locate apex from a 3-point tracing arc. yapx is traced live by the
+// itrace driver above (~10 steps, guaranteed to cross the apex) so the input is
+// a real arc rather than synthetic points; alt/zmag come from the start point.
 TEST(ApexMath, FindApexMatchesFortranBind) {
   const std::array<double, tiegcm::kApexCoefSize> gb = TestGbGv(2002.5, false);
   double x0 = 0.0, y0 = 0.0, z0 = 0.0;
@@ -522,8 +530,9 @@ TEST(ApexMath, FindApexMatchesFortranBind) {
   state.y[1] = y0;
   state.y[2] = z0;
   state.sgn = sgn;
-  // 步长取大，保证 200 步内越过 apex（linapx 用 .06*r/cgml2-370 的同量级；
-  // 这里只要求两边走同一条弧，不要求物理最优步长）。
+  // Use a large step size so the apex is crossed within 200 steps (same order
+  // as linapx's .06*r/cgml2-370; we only need both sides on the same arc, not
+  // the physically optimal step size).
   state.ds = 100.0;
   double fy[3] = {x0, y0, z0};
   double fyp[3] = {0.0, 0.0, 0.0};
@@ -556,9 +565,10 @@ TEST(ApexMath, FindApexMatchesFortranBind) {
     }
   }
   ASSERT_GT(crossed, 0) << "200 步内没越过 apex，测试输入不物理";
-  // Fortran 侧 yapx 必须与 C++ 的最终 yapx 一致（上面已逐位对过），这里直接用
-  // C++ 的那一份喂给 bind：若 itrace 有 1 ULP 分歧，fndapx 对比会如实放大。
-  // 偶极用同一份 gb 算出的真值（DipolePoleFromGb 已逐位验证），两边一致。
+  // Fortran yapx must match C++ final yapx (verified bitwise above); pass C++'s
+  // copy directly to bind so any 1-ULP divergence in itrace is amplified in
+  // fndapx. Dipole uses true value from the same gb (DipolePoleFromGb already
+  // verified bitwise), identical on both sides.
   const tiegcm::DipolePole pole = tiegcm::DipolePoleFromGb(gb[1], gb[2], gb[3]);
   const tiegcm::ApexDipoleGeometry dipole = tiegcm::MakeDipoleGeometry(pole);
   auto ours = tiegcm::FindApex(state.yapx, 400.0, sz, gb, dipole);
@@ -591,7 +601,7 @@ void t_unit_adpl(double glat, double glon, double colat, double elon,
 
 namespace {
 
-// kNlat/kNlon/kNalt 与 ApexFortranBackendTest 固件同形（73x146x2）。
+// kNlat/kNlon/kNalt match the ApexFortranBackendTest fixture shape (73x146x2).
 constexpr int kApexTestNlat = 73;
 constexpr int kApexTestNlon = 146;
 constexpr int kApexTestNalt = 2;
@@ -611,10 +621,11 @@ void FillApexTestGrid(std::vector<double>& gplat, std::vector<double>& gplon) {
 
 }  // namespace
 
-// Apex-C：整表对拍。Fortran 经 bind 建表（注入同一份 gb/gv），C++ 走
-// BuildApexTables；逐元逐位比。网格与 ApexFortranBackendTest 固件同形状
-// （73x146x2，含 ±90 极行，覆盖 kpol 复制分支）：Fortran 模块的表只分配一次，
-// 同一进程里换形状会写坏/形状不匹配而 abort，所以必须同形。
+// Apex-C: full-table comparison. Fortran builds tables via bind (same gb/gv
+// injected) and C++ uses BuildApexTables; compare element by element. Grid
+// matches ApexFortranBackendTest fixture shape (73x146x2, including ±90 pole
+// rows to cover the kpol copy branch): Fortran module tables are allocated once
+// and changing shape in the same process would corrupt/abort on shape mismatch.
 TEST(ApexMath, BuildTablesMatchesFortranMka) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -648,16 +659,17 @@ TEST(ApexMath, BuildTablesMatchesFortranMka) {
     if (!std::isfinite(a) || !std::isfinite(b)) return UINT64_MAX;
     std::int64_t ia = std::bit_cast<std::int64_t>(a);
     std::int64_t ib = std::bit_cast<std::int64_t>(b);
-    // 有序映射（负数反转），跨符号可比。
+    // Ordered mapping (negatives reversed) for cross-sign ULP comparison.
     ia = ia < 0 ? INT64_MIN - ia : ia;
     ib = ib < 0 ? INT64_MIN - ib : ib;
     return static_cast<std::uint64_t>(ia > ib ? ia - ib : ib - ia);
   };
   const std::vector<double>* cols[4] = {&ours->x, &ours->y, &ours->z, &ours->v};
   const std::vector<double>* fcols[4] = {&fx, &fy, &fz, &fv};
-  // 长链（单点最多 200 步追踪 × 每步 IGRF+itrace）会把工具链的 1 ULP
-  // 代码生成差异放大：实测全表最大 6 ULP。按仓库口径（换序/FMA 融合不逐位，
-  // placement 门曾 8→16 ULP）取 16 ULP 为门。
+  // Long chains (up to 200 tracing steps/point × IGRF+itrace per step) amplify
+  // 1-ULP toolchain codegen differences: observed max across the full table is
+  // 6 ULP. Using 16 ULP as the gate per repo convention (reordering/FMA fusion
+  // breaks bitwise identity; placement gate was previously raised 8 -> 16 ULP).
   for (int c = 0; c < 4; ++c) {
     for (std::size_t k = 0; k < n; ++k) {
       EXPECT_LE(ulpdist((*cols[c])[k], (*fcols[c])[k]), 16u)
@@ -671,9 +683,10 @@ TEST(ApexMath, BuildTablesMatchesFortranMka) {
   EXPECT_DOUBLE_EQ(ours->glatmn, -89.9);
 }
 
-// Apex-C：intrp 单点差分。两边用同一份 Fortran 建的表（读出来再喂给 C++），
-// 隔离 intrp/trilin（含极区修正两条分支）。adpl 不在 intrp 内，另有单测。
-// 网格与固件同形（73x146x2），理由同上一个测试。
+// Apex-C: pointwise intrp differential test. Both sides use the same
+// Fortran-built tables (read back and fed to C++) to isolate intrp/trilin
+// (including both polar-correction branches). adpl is outside intrp and tested
+// separately. Grid matches fixture shape (73x146x2) for the same reason above.
 TEST(ApexMath, InterpMatchesFortranOnFortranTables) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -696,8 +709,8 @@ TEST(ApexMath, InterpMatchesFortranOnFortranTables) {
   t_unit_read_tables(fx.data(), fy.data(), fz.data(), fv.data(), kNlat, kNlon,
                      kNalt);
   auto bits = [](double v) { return std::bit_cast<std::uint64_t>(v); };
-  // 全部落在 [-181.25, 181.25] 经度范围内（intrp 按裸 glon 包围，与原文一致）。
-  // 89.5/-89.5 触发南北极区修正分支（阈值 90-2.5=87.5）。
+  // All points lie in [-181.25, 181.25] longitude (intrp brackets raw glon, matching original).
+  // 89.5/-89.5 trigger the N/S polar correction branches (threshold 90-2.5=87.5).
   const double pts[][3] = {{10.0, 100.0, 130.0},
                            {-30.5, 20.0, 95.0},
                            {89.5, 10.0, 100.0},
@@ -726,7 +739,7 @@ TEST(ApexMath, InterpMatchesFortranOnFortranTables) {
     }
     if (HasFailure()) break;
   }
-  // 网格外：两边都拒绝。
+  // Outside grid: both sides reject.
   {
     double f[16] = {0};
     int ferr = 0;
@@ -740,8 +753,9 @@ TEST(ApexMath, InterpMatchesFortranOnFortranTables) {
   }
 }
 
-// Apex-C：adpl 逐位差分。偶极几何与 C++ 侧同一份 pole，初值取一组非零偏导，
-// 12 个 inout 全比（含 cth/sth 命名陷阱：cth=sin，sth=cos）。
+// Apex-C: bitwise differential test for adpl. Dipole geometry uses the same
+// pole as C++; initial values take nonzero partial derivatives; all 12 inouts
+// are compared (note the cth/sth naming trap: cth=sin, sth=cos).
 TEST(ApexMath, AddDipoleMatchesFortranBind) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -813,7 +827,7 @@ void tiegcm_apex_mall(double glat, double glon, double alt, double hr,
                       double* e1, double* e2, double* f1, double* f2, int* ier);
 }
 
-// Apex-D：gradxyzv 逐位差分。cth/sth 按 adpl 命名陷阱（sin/cos）取值。
+// Apex-D: bitwise differential test for gradxyzv. cth/sth follow the adpl naming trap (sin/cos).
 TEST(ApexMath, GradXyzVMatchesFortran) {
   const double dtr = tiegcm::ApexDegreesToRadians();
   const double cth = std::sin(10.0 * dtr);
@@ -836,7 +850,7 @@ TEST(ApexMath, GradXyzVMatchesFortran) {
   }
 }
 
-// Apex-D：grapxyzv 逐位差分（只比东向 4 量）。
+// Apex-D: bitwise differential test for grapxyzv (compares only the 4 eastward quantities).
 TEST(ApexMath, GradEastNearPoleMatchesFortran) {
   const double dtr = tiegcm::ApexDegreesToRadians();
   const double cth = std::sin(89.9 * dtr);
@@ -853,7 +867,7 @@ TEST(ApexMath, GradEastNearPoleMatchesFortran) {
   EXPECT_EQ(bits(ours[3]), bits(ev));
 }
 
-// Apex-D：gradlpv 逐位差分。hr==alt（sqrror=1，clm=clp<=1，不触发 STOP）。
+// Apex-D: bitwise differential test for gradlpv. hr==alt (sqrror=1, clm=clp<=1, does not trigger STOP).
 TEST(ApexMath, GradLpvMatchesFortran) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -894,7 +908,7 @@ TEST(ApexMath, GradLpvMatchesFortran) {
   }
 }
 
-// Apex-D：basevec 逐位差分（17 量全比，含 bhat/d3/e3 中间量）。
+// Apex-D: bitwise differential test for basevec (all 17 quantities, including bhat/d3/e3 intermediates).
 TEST(ApexMath, BaseVecMatchesFortran) {
   const double grclm[3] = {1e-4, -2e-4, 3e-5};
   const double clmgrp[3] = {-4e-5, 5e-4, -6e-5};
@@ -933,9 +947,11 @@ TEST(ApexMath, BaseVecMatchesFortran) {
   EXPECT_EQ(bits(ours.f2[1]), bits(f_f2[1]));
 }
 
-// Apex-D：整链对拍。Fortran 经 bind 建表+mAll，两边表同源（读 Fortran 表喂
-// C++，隔离 mka 的 16 ULP）；点覆盖常态/南北极分支/网格外。
-// be3 在两边都由 bmag/d 现算，不在 bind 回传里——按同一公式比。
+// Apex-D: full-chain comparison. Fortran builds tables + runs mall via bind;
+// both sides share identical tables (read Fortran tables into C++, isolating
+// the 16 ULP from mka); test points cover normal, N/S polar branches, and
+// out-of-grid. be3 is computed from bmag/d on both sides (not returned by bind)
+// and compared using the same formula.
 TEST(ApexMath, MallMatchesFortranMall) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -953,8 +969,8 @@ TEST(ApexMath, MallMatchesFortranMall) {
   tiegcm_apex_mka(date, gplat.data(), gplon.data(),
                   const_cast<double*>(gpalt.data()), kNlat, kNlon, kNalt, &ier);
   ASSERT_EQ(ier, 0);
-  // C++ 侧表：数值取 Fortran 刚建好的那份（t_unit_read_tables），网格与
-  // glatmx/mn 照 bind 读回，保证 mall 之前两边输入逐位相同。
+  // C++ tables: take values freshly built by Fortran (t_unit_read_tables) and
+  // read back grid + glatmx/mn via bind so inputs before mall are bitwise identical.
   const std::size_t n = static_cast<std::size_t>(kNlat) * kNlon * kNalt;
   tiegcm::ApexTables tables;
   tables.nlat = kNlat;
@@ -975,11 +991,11 @@ TEST(ApexMath, MallMatchesFortranMall) {
   const tiegcm::ApexDipoleGeometry dipole = tiegcm::MakeDipoleGeometry(pole);
   auto bits = [](double v) { return std::bit_cast<std::uint64_t>(v); };
   const double pts[][4] = {
-      {10.0, 100.0, 130.0, 130.0},    // 常态
-      {-30.5, 20.0, 95.0, 95.0},      // 常态（低层）
-      {90.0, 10.0, 130.0, 130.0},     // 北极分支
-      {-90.0, -100.0, 160.0, 160.0},  // 南极分支
-      {0.0, -181.25, 90.0, 90.0},     // 经度边
+      {10.0, 100.0, 130.0, 130.0},    // Normal
+      {-30.5, 20.0, 95.0, 95.0},      // Normal (low altitude)
+      {90.0, 10.0, 130.0, 130.0},     // North pole branch
+      {-90.0, -100.0, 160.0, 160.0},  // South pole branch
+      {0.0, -181.25, 90.0, 90.0},     // Longitude edge
       {45.0, 60.0, 130.0, 90.0},      // hr < alt
   };
   for (const auto& p : pts) {
@@ -1019,7 +1035,7 @@ TEST(ApexMath, MallMatchesFortranMall) {
     EXPECT_EQ(bits(ours->point.f2[1]), bits(f_f2[1]));
     if (HasFailure()) break;
   }
-  // 网格外：两边同判 ier=1，且输出填 xmiss。
+  // Outside grid: both sides set ier=1 and fill outputs with xmiss.
   {
     double f_bmag = 0, f_si = 0, f_sim = 0, f_alon = 0, f_xlatm = 0,
            f_xlatqd = 0, f_dd = 0, f_be3 = 0, f_ff = 0;
@@ -1047,7 +1063,7 @@ void tiegcm_apex_q2g(double qdlat, double qdlon, double alt, double* gdlat,
                      double* gdlon, int* ier);
 }
 
-// Apex-E：gm2gc 逐位差分（含 ctc 钳位与单边回绕）。
+// Apex-E: bitwise differential test for gm2gc (including ctc clamping and one-sided wrap).
 TEST(ApexMath, DipoleToGeoGuessMatchesFortran) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -1071,8 +1087,9 @@ TEST(ApexMath, DipoleToGeoGuessMatchesFortran) {
   }
 }
 
-// Apex-E：q2g 整链对拍。表同源（Fortran 建表读回）；点覆盖常态/近极/±90
-// 偏移分支。收敛点逐位比 gdlat/gdlon/ier。
+// Apex-E: full-chain q2g comparison. Shared table source (built by Fortran and
+// read back); points cover normal, near-pole, and ±90 offset branches. Converged
+// points compare gdlat/gdlon/ier bitwise.
 TEST(ApexMath, QuasiDipoleToGeoMatchesFortran) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -1110,14 +1127,14 @@ TEST(ApexMath, QuasiDipoleToGeoMatchesFortran) {
   const tiegcm::ApexDipoleGeometry dipole = tiegcm::MakeDipoleGeometry(pole);
   auto bits = [](double v) { return std::bit_cast<std::uint64_t>(v); };
   const double pts[][3] = {
-      {10.0, 100.0, 130.0},    // 常态
-      {-30.0, 20.0, 95.0},     // 低层
-      {60.0, -45.0, 130.0},    // 中纬
-      {85.0, 10.0, 130.0},     // 近北极（迭代进极分支）
-      {-85.0, -100.0, 160.0},  // 近南极
-      {90.0, 0.0, 130.0},      // +90 偏移分支
-      {-90.0, 50.0, 130.0},    // -90 偏移分支
-      {0.0, -181.25, 90.0},    // 经度边
+      {10.0, 100.0, 130.0},    // Normal
+      {-30.0, 20.0, 95.0},     // Low altitude
+      {60.0, -45.0, 130.0},    // Mid-latitude
+      {85.0, 10.0, 130.0},     // Near north pole (iterates into polar branch)
+      {-85.0, -100.0, 160.0},  // Near south pole
+      {90.0, 0.0, 130.0},      // +90 offset branch
+      {-90.0, 50.0, 130.0},    // -90 offset branch
+      {0.0, -181.25, 90.0},    // Longitude edge
   };
   for (const auto& p : pts) {
     double f_lat = 0, f_lon = 0;
@@ -1135,9 +1152,9 @@ TEST(ApexMath, QuasiDipoleToGeoMatchesFortran) {
   }
 }
 
-// Apex-E：mall→q2g 往返。geo→Mall 取 (xlatqd,alon)→Q2g 回 geo。
-// 收敛判据 chord²≤7.6e-11 换算保证角误差 ~5e-4 度，门取 1e-3（2 倍余量；
-// 反方向既有口径是 0.2 度）。
+// Apex-E: mall->q2g round-trip. geo -> Mall -> (xlatqd,alon) -> Q2g -> geo.
+// Convergence criterion chord² <= 7.6e-11 guarantees angular error ~5e-4 deg;
+// gate is 1e-3 (2x margin; legacy reverse-direction tolerance is 0.2 deg).
 TEST(ApexMath, MallQ2gRoundTripMatchesFortran) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
@@ -1184,7 +1201,7 @@ TEST(ApexMath, MallQ2gRoundTripMatchesFortran) {
     ASSERT_TRUE(q.has_value()) << q.error();
     ASSERT_EQ(q->ier, 0);
     EXPECT_NEAR(q->gdlat_deg, p[0], 1e-3) << p[0] << "," << p[1];
-    // 经度回绕：差值按 360 取模再比。
+    // Longitude wrap: compare difference modulo 360.
     double dlon = std::abs(q->gdlon_deg - p[1]);
     dlon = std::min(dlon, 360.0 - dlon);
     EXPECT_LE(dlon, 1e-3) << p[0] << "," << p[1];
@@ -1192,16 +1209,18 @@ TEST(ApexMath, MallQ2gRoundTripMatchesFortran) {
   }
 }
 
-// Apex-E：C++ 后端 vs Fortran 后端（同文件表、同网格、同日期）。
-// 门：Mall 各量相对 ≤1e-12（实测 1.7e-15，公式/下标错位会差出数量级）；
-// Q2g 互差 ≤1e-3 度（与往返门同源：各自收敛到 ~5e-4 度内）；
-// Pole/Sunloc 逐位（两边同缓存系数，内核各自逐位验过）。
+// Apex-E: C++ backend vs Fortran backend (same coefficient file, grid, and date).
+// Gates: Mall quantities rel <= 1e-12 (observed 1.7e-15; formula/index mismatch
+// would differ by orders of magnitude); Q2g difference <= 1e-3 deg (same origin
+// as round-trip gate: each converges within ~5e-4 deg); Pole/Sunloc bitwise
+// (both cache identical coefficients, kernels individually verified bitwise).
 TEST(ApexMath, CppBackendMatchesFortranBackend) {
   auto table = tiegcm::IgrfTable::Load(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(table.has_value()) << table.error();
-  // Sunloc 的偶极按世界时公式现算（sunloc_apex 口径），C++ 后端不再复用
-  // Setup 缓存；为保持“同系数逐位”的测试意图，Setup 日期取 Sunloc 那笔的
-  // 现算日期（day/365 + secs/86400/365），不再用 365.25。
+  // Sunloc computes the dipole on the fly from the UT formula (sunloc_apex
+  // convention) rather than reusing the Setup cache in C++. To preserve the
+  // "bitwise with same coefficients" test intent, pass Sunloc's live-computed
+  // date (day/365 + secs/86400/365) to Setup instead of 365.25.
   const double date = 2002.0 + 80.0 / 365.0 + 43200.0 / 86400.0 / 365.0;
   std::vector<double> gplat, gplon;
   FillApexTestGrid(gplat, gplon);
@@ -1273,8 +1292,8 @@ TEST(ApexMath, CppBackendMatchesFortranBackend) {
   EXPECT_EQ(bits(cs.dipole_lon_deg), bits(fs.dipole_lon_deg));
 }
 
-// 空表防御：Setup 前的 Mall 拿到的就是零表，InterpField/Mall 都必须干净拒绝
-// 而不是 front()/下标越界。
+// Empty-table guard: Mall before Setup sees zero-sized tables; both
+// InterpField and Mall must reject cleanly instead of out-of-bounds front()/indexing.
 TEST(ApexMath, InterpAndMallRejectEmptyTables) {
   const std::vector<double> empty;
   EXPECT_FALSE(tiegcm::InterpField(empty, empty, empty, empty, 0, 0, 0, empty,
@@ -1289,15 +1308,17 @@ TEST(ApexMath, InterpAndMallRejectEmptyTables) {
   EXPECT_DOUBLE_EQ(m->point.bmag, tiegcm::kApexMissing);
 }
 
-// 生产口径的太阳经度（sunloc_apex）：C++ 文件表现算偶极 vs Fortran 内置表。
-// 几何 Setup 用 /366（apxparm 口径），sunloc 用 day/365 公式；两表同日期逐位
-// 一致，故太阳经度应逐位一致。锁 2026-10-28 的 TIEPOT 7e-4 根因（偶极日期差
-// 2.5e-05°，经 MLT 旋转放大）。
+// Production solar longitude (sunloc_apex): C++ live-computed dipole from file
+// table vs Fortran builtin table. Geometry Setup uses /366 (apxparm convention)
+// while sunloc uses day/365; both tables match bitwise at the same date, so
+// solar longitude must match bitwise. Locks the 2026-10-28 TIEPOT 7e-4 root
+// cause (2.5e-05° dipole date delta amplified by MLT rotation).
 TEST(ApexMath, CppSunlocMatchesFortranBuiltin) {
   tiegcm::ApexFortranBackend fbe;
   fbe.UseApexBuiltinTable();
-  // 内置表的切换在 Setup 里才落到 Fortran 模块全局量（external_coefs）；
-  // 不 Setup 会沿用前一个测试注入的系数（顺序依赖）。这里 Setup 一次。
+  // Builtin-table selection only takes effect on the Fortran module globals
+  // (external_coefs) inside Setup; omitting Setup reuses coefficients injected
+  // by the previous test (order dependence). Call Setup once here.
   {
     std::vector<double> gplat, gplon;
     FillApexTestGrid(gplat, gplon);
@@ -1309,7 +1330,7 @@ TEST(ApexMath, CppSunlocMatchesFortranBuiltin) {
   auto loaded = cbe.UseIgrfFile(tiegcm::testing::IgrfCoeffsPath());
   ASSERT_TRUE(loaded) << loaded.error();
   auto bits = [](double v) { return std::bit_cast<std::uint64_t>(v); };
-  // 日界附近的半夜步（synth2 一步的调用点）+ 正午对照。
+  // Midnight step near day boundary (synth2 one-step call site) + noon reference.
   for (const auto [day, secs] : std::vector<std::pair<int, double>>{
            {81, 30.0}, {80, 43200.0}, {81, 0.0}}) {
     const tiegcm::SunLocation fs = fbe.Sunloc(2002, day, secs);

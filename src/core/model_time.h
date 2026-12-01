@@ -6,10 +6,11 @@
 
 namespace tiegcm {
 
-// 模式时间：日、时、分、秒。与 namelist 里的四个整数相同。
-// year 只带公历年（§7-13：跨年多日算例历史要写对年份），不参与 Seconds、
-// operator- 与 ModelTimeFromSeconds/AddSeconds——时间轴仍是无年份的相对秒，
-// 年份由调用方按 CalendarOf 折算后填入。
+// Model time: day, hour, minute, second, matching the four namelist integers.
+// year only carries the Gregorian year (§7-13: multi-day cross-year runs need
+// accurate history years) and does not participate in Seconds, operator-, or
+// ModelTimeFromSeconds/AddSeconds -- the timeline remains yearless relative
+// seconds, and callers populate year via CalendarOf.
 struct ModelTime {
   int day = 0;
   int hour = 0;
@@ -17,7 +18,8 @@ struct ModelTime {
   int second = 0;
   int year = 0;
 
-  // 从任意起点累计的秒数，只用于两个时刻相减。与 modeltime_to_nsecs 相同。
+  // Elapsed seconds from an arbitrary origin, used only for subtracting two
+  // timestamps. Matches modeltime_to_nsecs.
   [[nodiscard]] std::int64_t Seconds() const {
     return 86400LL * day + 3600LL * hour + 60LL * minute + second;
   }
@@ -33,7 +35,7 @@ struct ModelTime {
   return later.Seconds() - earlier.Seconds();
 }
 
-// nsecs_to_modeltime。nsecs==0 时四个分量都是 0。
+// nsecs_to_modeltime. All four fields are 0 when nsecs==0.
 [[nodiscard]] inline ModelTime ModelTimeFromSeconds(std::int64_t nsecs) {
   ModelTime out;
   if (nsecs == 0) {
@@ -49,7 +51,8 @@ struct ModelTime {
   return out;
 }
 
-// 把 step 秒加到 modeltime 上。advance 里 nsecs = nsecs+step 再转回四个整数。
+// Adds step seconds to modeltime. In advance, nsecs = nsecs + step then
+// converts back to the four integers.
 [[nodiscard]] inline ModelTime AddSeconds(ModelTime time,
                                           std::int64_t seconds) {
   return ModelTimeFromSeconds(time.Seconds() + seconds);

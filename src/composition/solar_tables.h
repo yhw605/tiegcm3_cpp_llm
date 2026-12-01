@@ -6,7 +6,7 @@
 namespace tiegcm {
 namespace solar_tables {
 
-// qrj.F init_qrj 的数表，下标 0 对应 Fortran 的波段 1。截面仍是 10^-18 cm^2。
+// Lookup tables from qrj.F init_qrj; index 0 corresponds to Fortran band 1. Cross sections remain in 10^-18 cm^2.
 inline constexpr std::array<double, 37> ksfmin = {
     3.397e+11, 1.998e+11, 1.055e+11, 7.260e+10, 5.080e+10, 2.802e+10, 1.824e+10,
     1.387e+10, 2.659e+10, 7.790e+09, 1.509e+10, 3.940e+11, 8.399e+09, 3.200e+09,

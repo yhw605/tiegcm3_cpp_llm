@@ -8,9 +8,10 @@
 
 namespace tiegcm {
 
-// qrj.F。斜柱和 beta9 必须已经写进 work。加热写入 qtotal，电离率一并留下。
-// eclipse_factor 非空时按下标 i 乘进 EUV 的 sum1 与 SRC 的 sigchap
-// （qrj.F:257、392）。空指针是 doEclipse=.false.，表达式不乘。
+// qrj.F. Slant columns and beta9 must already be populated in work. Heating is added
+// to qtotal, and ionization rates are left in place.
+// When eclipse_factor is non-null, multiplies EUV sum1 and SRC sigchap by index i
+// (qrj.F:257, 392). Null pointer corresponds to doEclipse=.false. without multiplication.
 void SolarHeating(const DerivedConstants& constants,
                   const SolarSpectrum& spectrum, const State& state,
                   int time_level, int lev0, int lev1, int lon0, int lon1,

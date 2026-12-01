@@ -1,12 +1,13 @@
-// GatherLons3d / ScatterLons3d 的独立检验，对应 mpi.F:2554 的
-// mp_gatherlons_f3d 与 mpi.F:2666 的 mp_scatterlons_f3d。
+// Standalone verification of GatherLons3d / ScatterLons3d, corresponding to
+// mp_gatherlons_f3d (mpi.F:2554) and mp_scatterlons_f3d (mpi.F:2666).
 //
-// 与 test_diag_halo 同一套做法：解析场当预言。所有 (k,i,j) 的值互不相等，每个
-// rank 都能闭式算出任意全局下标的应有值，因此对象、打包次序、段范围上的任何
-// 错位都会把别的下标的值搬进来而被抓住。
+// Uses the same analytic-field oracle approach as test_diag_halo: every (k,i,j)
+// value is distinct, and each rank can compute the expected value for any global
+// index in closed form, so any mismatch in destination, packing order, or segment
+// bounds pulls in values from another index and is caught.
 //
-// 这两个函数在 np=1 下是空操作（整圈经度本来就在手上），所以必须在 np=16 下跑
-// 才有意义——见 tests/CMakeLists.txt 的 MPI_NP 16。
+// Both functions are no-ops under np=1 (the full longitude circle is already local),
+// so running under np=16 is required to test them—see MPI_NP 16 in tests/CMakeLists.txt.
 #include <gtest/gtest.h>
 #include <mpi.h>
 
@@ -22,12 +23,12 @@ namespace {
 
 constexpr double kPoison = -7.777e11;
 
-// 每个全局 (k,i,j) 唯一确定，且两两不相等。
+// Uniquely determined by global (k,i,j), with all values pairwise distinct.
 double Analytic(int k, int i, int j) {
   return 1.0 + 1.7 * k + 0.013 * i + 0.41 * j;
 }
 
-// 换一个偏移，用来区分「scatter 真的搬了新值」与「原地没动」。
+// Offset by a constant to distinguish "scatter actually moved new values" from "left untouched in place".
 double Analytic2(int k, int i, int j) { return Analytic(k, i, j) + 5.0e5; }
 
 class GlobalLonsTest : public ::testing::Test {
@@ -49,13 +50,13 @@ class GlobalLonsTest : public ::testing::Test {
     domain_ = *domain;
   }
 
-  // 与 filter_w/filter_uv 里的 fkij 同一范围：经度整圈，纬度不含晕区。
+  // Same range as fkij in filter_w/filter_uv: full longitude circle, interior latitudes without halos.
   [[nodiscard]] tiegcm::Field<3> MakeField() const {
     return tiegcm::Field<3>({1, 1, Lat0()},
                             {grid_.Nlevp1(), grid_.Nlonp4(), Lat1()});
   }
 
-  // 只填本任务拥有的经度段，其余灌毒值。
+  // Fill only this task's owned longitude slice; poison the rest.
   void FillOwned(tiegcm::Field<3>* field) const {
     for (int j = Lat0(); j <= Lat1(); ++j) {
       for (int i = 1; i <= grid_.Nlonp4(); ++i) {
@@ -94,8 +95,9 @@ class GlobalLonsTest : public ::testing::Test {
   std::optional<tiegcm::Domain> domain_;
 };
 
-// 收集之后：最左任务拿到整圈，且每个位置都是它自己那个全局下标的值；其余任务
-// 的场不被碰——毒值仍是毒值，自己的段仍是原值。
+// After gather: the leftmost task receives the full circle with each entry holding
+// its own global index's value; other tasks' fields are untouched (poison stays
+// poison, owned slice keeps its original values).
 TEST_F(GlobalLonsTest, GatherFillsWholeCircleOnLeftmostTaskOnly) {
   tiegcm::Field<3> field = MakeField();
   FillOwned(&field);
@@ -120,8 +122,9 @@ TEST_F(GlobalLonsTest, GatherFillsWholeCircleOnLeftmostTaskOnly) {
   }
 }
 
-// 散回之后：每个任务在自己的段上拿到最左任务写下的新值。用 Analytic2 覆盖整圈
-// 再散回，这样「其实没搬」会被 kPoison/Analytic 的残留暴露。
+// After scatter: each task receives the new values written by the leftmost task on
+// its owned slice. Overwrite the full circle with Analytic2 before scattering so
+// any "did not actually move" bug is exposed by leftover kPoison or Analytic values.
 TEST_F(GlobalLonsTest, ScatterDeliversTheLeftmostTasksValues) {
   tiegcm::Field<3> field = MakeField();
   FillOwned(&field);
@@ -141,7 +144,7 @@ TEST_F(GlobalLonsTest, ScatterDeliversTheLeftmostTasksValues) {
   for (int j = Lat0(); j <= Lat1(); ++j) {
     for (int i = Lon0(); i <= Lon1(); ++i) {
       for (int k = 1; k <= grid().Nlevp1(); ++k) {
-        // 最左任务不经过通信，它自己的段保留 Analytic2；其余从最左任务收到。
+        // Leftmost task skips communication and keeps Analytic2 on its slice; others receive from it.
         ASSERT_EQ(field(k, i, j), Analytic2(k, i, j))
             << "@(k,i,j)=" << k << ',' << i << ',' << j;
       }
@@ -149,8 +152,9 @@ TEST_F(GlobalLonsTest, ScatterDeliversTheLeftmostTasksValues) {
   }
 }
 
-// 一次往返什么都不改，本任务的段必须逐位回到原样。这条抓住打包/解包次序不
-// 对称（例如收集按 (k,i,j) 打包、散回按 (k,j,i) 解包）这类错误。
+// An unedited round trip must restore this task's slice bit-for-bit. Catches
+// asymmetric pack/unpack ordering bugs (e.g., packing in (k,i,j) on gather and
+// unpacking in (k,j,i) on scatter).
 TEST_F(GlobalLonsTest, RoundTripWithoutEditingIsIdentity) {
   tiegcm::Field<3> field = MakeField();
   FillOwned(&field);
@@ -168,9 +172,10 @@ TEST_F(GlobalLonsTest, RoundTripWithoutEditingIsIdentity) {
   }
 }
 
-// 分纬块那一对的第一条：gather 之后，本 rank 手上「整圈列 × 自己的纬度块」必须
-// 是全圈的正确值（ Analytic），块外仍保持进来时的样子（自己的列是 Analytic、
-// 别人的列是毒值）。这条抓的是发送/接收计数与 displ 的对称性。
+// First test of the lat-chunk pair: after gather, this rank holds the correct
+// full-circle values (Analytic) on [full circle columns x own latitude chunk],
+// while entries outside the chunk stay as passed in (own columns = Analytic,
+// other columns = poison). Catches asymmetry in send/recv counts and displs.
 TEST_F(GlobalLonsTest, LatChunkGatherDeliversWholeCircleForOwnChunk) {
   tiegcm::Field<3> field = MakeField();
   FillOwned(&field);
@@ -193,9 +198,10 @@ TEST_F(GlobalLonsTest, LatChunkGatherDeliversWholeCircleForOwnChunk) {
   }
 }
 
-// 分纬块那一对的第二条：把「自己的块 × 整圈」改成 Analytic2（模拟滤波写回），
-// scatter 之后每位手上的 [自己的列 × 全部纬度] 都应当是 Analytic2。这条抓的是
-// 反方向的段范围与打包次序：任何一格错位都会留下 Analytic 或毒值。
+// Second test of the lat-chunk pair: overwrite [own chunk x full circle] with
+// Analytic2 (simulating filter writeback); after scatter, every rank's
+// [own columns x all latitudes] must equal Analytic2. Catches reverse-direction
+// slice bounds and packing order bugs (any misindexed cell leaves Analytic or poison).
 TEST_F(GlobalLonsTest, LatChunkRoundTripDeliversEditedValues) {
   tiegcm::Field<3> field = MakeField();
   FillOwned(&field);
@@ -222,7 +228,7 @@ TEST_F(GlobalLonsTest, LatChunkRoundTripDeliversEditedValues) {
   }
 }
 
-// 单进程：两个函数都必须是空操作，连本任务的段都不能动。
+// Single rank: both functions must be no-ops, leaving even this task's own slice untouched.
 TEST_F(GlobalLonsTest, SingleProcessIsNoOp) {
   if (size() != 1) {
     GTEST_SKIP() << "只在 np=1 下有意义";
@@ -247,7 +253,7 @@ TEST_F(GlobalLonsTest, SingleProcessIsNoOp) {
   }
 }
 
-// 分纬块那一对在 np=1 下同样是空操作，且返回的块就是整段内部纬度。
+// Under np=1, the lat-chunk pair is also a no-op and the returned chunk covers all interior latitudes.
 TEST_F(GlobalLonsTest, LatChunksSingleProcessIsNoOp) {
   if (size() != 1) {
     GTEST_SKIP() << "只在 np=1 下有意义";

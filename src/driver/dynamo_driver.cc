@@ -25,13 +25,15 @@
 
 namespace tiegcm {
 
-// 发电机链的分段计时（TIEGCM_PHASE_TIMING=1）。两个量尺分开是因为它们挂在同一
-// 步的两个不同 hook 上：potential 交回上一步解出的电场，dynamo 做本步的收集与
-// 求解。各算各的次数，平均值才不会被「谁先调用」带偏。
+// Phase timings for the dynamo chain (TIEGCM_PHASE_TIMING=1). The two probes
+// are separate because they attach to different hooks in the same step:
+// potential returns the electric field solved on the previous step, while dynamo
+// performs this step's gather and solve. Counting calls separately keeps averages
+// unbiased by call order.
 PhaseProbe g_dynamo_probe("dynamo", {"wn", "gather", "basis", "pg", "prep",
                                      "pack", "solve", "tomodel"});
 PhaseProbe g_efield_probe("efield", {"electric", "write"});
-// PressureCurrent 再拆一层：零初始化与搬运（fill/extract）对逐点内核（block）。
+// Further split PressureCurrent: zero-init and copies (fill/extract) vs. pointwise kernel (block).
 PhaseProbe g_pg_probe("pg", {"alloc", "fill", "geometry", "block", "gather",
                              "periodic", "extract"});
 
@@ -90,13 +92,14 @@ void CopyBasis(const MagneticGeometry& geom, std::vector<double>* dvec,
   }
 }
 
-// 目的网格是全局地理网：列 d=1..nlonp4 ↔ 模型列 d（坐标 ModelLonDeg(grid,d)），
-// 行 d=1..nlat ↔ 模型行 d。只写本任务拥有的模型列/行，np=1 时即整域。
+// Destination grid is the global geographic grid: column d=1..nlonp4 <-> model
+// column d (coord ModelLonDeg(grid,d)), row d=1..nlat <-> model row d. Writes
+// only model columns/rows owned by this task (full domain when np=1).
 void WriteModelLevels(const DynamoRegrid& maps, const Domain& domain,
                       const std::vector<double>& model, int time_level,
                       Field<4>* field) {
   const int nlev = maps.nlevp1;
-  // poten 现在是本任务那块矩形的紧凑布局（np=1 时与整域布局相同）。
+  // poten is now a compact layout of this task's rectangle (same as full domain when np=1).
   const int ni = domain.Lon1() - domain.Lon0() + 1;
   for (int j = domain.Lat0(); j <= domain.Lat1(); ++j) {
     for (int i = domain.Lon0(); i <= domain.Lon1(); ++i) {
@@ -114,8 +117,8 @@ void WriteModelLevels(const DynamoRegrid& maps, const Domain& domain,
 void WriteElectric(const DynamoRegrid& maps, const Domain& domain,
                    const GeographicElectric& electric, State* state) {
   const int nlev = maps.nlevp1;
-  // ex/ey/ez 现在是「本任务那块矩形」的紧凑布局（np=1 时矩形就是整目的网格，与
-  // 原来的全局布局相同）。
+  // ex/ey/ez now use a compact layout of this task's rectangle (when np=1, the
+  // rectangle is the entire destination grid, matching the original global layout).
   const int ni = domain.Lon1() - domain.Lon0() + 1;
   for (int j = domain.Lat0(); j <= domain.Lat1(); ++j) {
     for (int i = domain.Lon0(); i <= domain.Lon1(); ++i) {
@@ -133,9 +136,10 @@ void WriteElectric(const DynamoRegrid& maps, const Domain& domain,
   }
 }
 
-// 直接从 State 和 MagneticGeometry 算本任务子域的压强梯度/重力电流，省掉 9 个 3D
-// 等离子体场的整块 memcpy 与 7 个几何向量的深拷贝；每列算术次序与
-// MagneticPressureGravityBlock 逐字一致。
+// Compute pressure-gradient / gravity currents for this task's subdomain directly
+// from State and MagneticGeometry, avoiding full-block memcpy of nine 3D plasma
+// fields and deep copies of seven geometry vectors; per-column arithmetic order
+// matches MagneticPressureGravityBlock verbatim.
 void ComputePressureCurrentBlock(const MagneticGeometry& geom,
                                  const State& state, int nlon, int nlat,
                                  int nlevp1, int i_begin, int i_end,
@@ -389,17 +393,20 @@ std::expected<void, std::string> PressureCurrent(
     (*dst[f])[GeoAt(nlon, nlev, ii - 2, jj, k)] = v;
   };
 
-  // 每个 rank 交自己的矩形块，je1/je2 共用一次 Alltoallv 拼回整网格。
+  // Each rank contributes its rectangular block; je1/je2 share one Alltoallv to assemble the full grid.
   g_pg_probe.Mark(4);
-  // je1 只交给它的 owner、je2 只交给它的 owner（那七场里的场号 4、5，见
-  // DynamoGeoNeedsSchedule）：原来这里是一次 Allgatherv，np16 下每个 rank 收 9.4 MB、
-  // 节点合计 150 MB，而 16 个 rank 里只有两个真用得上（探针里 `periodic` 那一格
-  // 0.050 秒/步，就是 pg 这一段的全部）。改成一次一个场的两次 Gatherv：字节数降到
-  // 1/8，整域散写也只有收件人做。两边的 root 都取自那张共用依赖表。
+  // Send je1 only to its owner and je2 only to its owner (fields 4 and 5 among
+  // the seven fields, see DynamoGeoNeedsSchedule): previously this used an
+  // Allgatherv where each rank received 9.4 MB at np16 (150 MB across the node)
+  // even though only 2 of the 16 ranks actually needed it (`periodic` in the probe
+  // took 0.050 s/step, almost all of the pg stage). Switching to two single-field
+  // Gathervs cuts bytes by 8x and restricts full-domain scattering to the recipient;
+  // both roots come from the shared dependency table.
   if (mpi_size > 1) {
-    // 盒子表与由它算出的段长/位移在一个 run 里不变：只有第一次要一次 Allgather，
-    // 之后收发描述符全部查表 ⇒ pg 这一段每步只剩一次 collective（原来是 Allgather +
-    // 两次 Gatherv 三次，§6.104）。
+    // The box table and derived counts/displs are invariant over a run: only the
+    // first call needs Allgather, and subsequent calls look up send/recv descriptors
+    // from the table -> pg drops to 1 collective per step (down from 3: Allgather
+    // + two Gathervs, §6.104).
     std::vector<int>& boxes = sc->boxes;
     std::vector<int>& counts = sc->counts;
     std::vector<int>& displs = sc->displs;
@@ -422,15 +429,17 @@ std::expected<void, std::string> PressureCurrent(
       sc->boxes_ready = mpi_size;
     }
     const DynamoGeoNeeds needs = DynamoGeoNeedsSchedule(mpi_size);
-    // size>1 时场号 4 与 5 的 owner 只差 1，两个收件人必不相同 ⇒ 每个收件人只收一场，
-    // staging 里的段序就是 counts/displs 那一套（与原来两次 Gatherv 逐位同形）。
+    // When size > 1, owners of fields 4 and 5 differ by 1, so the two recipients
+    // are guaranteed distinct -> each recipient receives only one field, and
+    // staging order matches counts/displs (bit-identical shape to the two Gathervs).
     const int root_of[2] = {needs.je1_roots.front(), needs.je2_roots.front()};
     const int mine_field =
         mpi_rank == root_of[0] ? 0 : (mpi_rank == root_of[1] ? 1 : -1);
     const int myblk = counts[static_cast<std::size_t>(mpi_rank)];
 
-    // 打包 (j, i, k)、k 最快：源窗口与收件侧都是连续段（8d2c89d 同一条理由）。
-    // 两场的块并排放：je1 在偏移 0、je2 在偏移 myblk。+1 是为了让空盒子也有有效指针。
+    // Pack as (j, i, k) with k-fastest: contiguous on both source window and
+    // receive side (same rationale as 8d2c89d). The two fields' blocks are placed
+    // side-by-side: je1 at offset 0, je2 at offset myblk; +1 ensures a valid pointer even for empty boxes.
     std::vector<double>& local = sc->local;
     local.resize(static_cast<std::size_t>(2 * myblk) + 1);
     for (int f = 0; f < 2; ++f) {
@@ -464,7 +473,7 @@ std::expected<void, std::string> PressureCurrent(
             displs[static_cast<std::size_t>(r)];
       }
     }
-    std::vector<double>& all = sc->all;  // 只有收件人用这一份整域中转
+    std::vector<double>& all = sc->all;  // Full-domain staging buffer used only by recipients
     all.resize(mine_field >= 0 ? static_cast<std::size_t>(sc->total) : 1);
     MPI_Alltoallv(local.data(), scount.data(), sdisp.data(), MPI_DOUBLE,
                   all.data(), rcount.data(), rdisp.data(), MPI_DOUBLE,
@@ -509,7 +518,7 @@ std::expected<void, std::string> PressureCurrent(
   return {};
 }
 
-// 内点盒子拼起来是不是整张地理网。一次 Allreduce，一个 run 里分解不变。
+// Whether interior boxes tile the entire geographic grid. Single Allreduce; decomposition is invariant within a run.
 bool TilesCoverSphere(const Grid& grid, const Domain& domain) {
   static int cached = -1;
   static int cached_size = -1;
@@ -531,7 +540,7 @@ bool TilesCoverSphere(const Grid& grid, const Domain& domain) {
   return cached == 1;
 }
 
-// pdynamo.F mag2geo_2d。自有地图直接以 src_nlev=1 批量重网格，零 padded 分配。
+// mag2geo_2d from pdynamo.F. Uses the owned map to batch-regrid with src_nlev=1 and zero padded allocations.
 std::expected<void, std::string> MagToGeo2dBatch3(
     const DynamoRegrid& map, const DynamoRect& rect,
     const std::vector<double>& m0, const std::vector<double>& m1,
@@ -586,8 +595,9 @@ std::expected<DynamoSession, std::string> OpenDynamo(
   for (int j = 1; j <= grid.Nlat(); ++j) {
     geo_lat[j - 1] = grid.Glat(j);
   }
-  // 目的网格固定为整域（模型列 1..nlonp4、行 1..nlat）：每个 rank 建同一份
-  // 路由，写回时各写自己的列。np=1 时这与原来逐列一致。
+  // Destination grid is fixed to the full domain (model columns 1..nlonp4, rows
+  // 1..nlat): every rank builds the same route and writes only its own columns
+  // on writeback (identical to column-by-column when np=1).
   const int out_nlon = grid.Nlonp4();
   const int out_nlat = grid.Nlat();
   std::vector<double> dest_lon(static_cast<std::size_t>(out_nlon) * out_nlat);
@@ -697,8 +707,9 @@ std::expected<void, std::string> SolveDynamo(DynamoSession* session,
   const std::size_t n_one =
       static_cast<std::size_t>(nlon) * nlat * static_cast<std::size_t>(nmlev);
   double* shared[10] = {};
-  // 同一节点时每个 rank 直接把本块写进共享窗口，省掉「收成整场再等 owner」。
-  // 地图或分解对不上时退回原来的 Alltoallv，两条路径的表达式相同。
+  // On the same node, each rank writes its block directly into the shared window,
+  // avoiding "gather full field then wait for owner". Falls back to Alltoallv if
+  // the map or decomposition mismatches; both paths evaluate identical expressions.
   const bool own_map = session->maps.routes != nullptr &&
                        EsmfOwnGeoToMag(*session->maps.routes) != nullptr;
   bool use_shared = false;
@@ -775,7 +786,7 @@ std::expected<void, std::string> SolveDynamo(DynamoSession* session,
     }
   }
   g_dynamo_probe.Mark(1);
-  // 基函数在 OpenDynamo 里排好一次，整个 run 不变。
+  // Basis functions are arranged once in OpenDynamo and remain constant across the run.
   g_dynamo_probe.Mark(2);
   if (forcing.current_pg) {
     if (use_shared) {

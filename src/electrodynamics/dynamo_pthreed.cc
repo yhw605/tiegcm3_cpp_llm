@@ -14,10 +14,10 @@
 
 namespace tiegcm {
 
-// pthreed 的分段（TIEGCM_PHASE_TIMING=1）。np16 的 solve 里 `pthreed` 是最大的一格
-// （0.032–0.041 秒/步），不切开就不知道是六份整域三维数组的分配/清零、Allgatherv 的会合、
-// 还是收尾那三段。20 号 §6.81 量出来是 gather 0.019–0.021 / begin 0.009–0.010 /
-// finish 0.003 / interior 0.002。
+// Sub-phases of pthreed (TIEGCM_PHASE_TIMING=1). In np16 solve, `pthreed` is the largest bucket
+// (0.032–0.041 s/step); without splitting it we cannot tell whether time goes into allocating/zeroing
+// six full-domain 3D arrays, Allgatherv synchronization, or the trailing three stages. Doc 20 §6.81
+// measured gather 0.019–0.021 / begin 0.009–0.010 / finish 0.003 / interior 0.002.
 PhaseProbe g_pthreed_probe("pthreed",
                            {"begin", "interior", "finish", "gather"});
 
@@ -36,14 +36,16 @@ std::size_t I3(const int nmlonp1, const int nmlev, const int i, const int j,
          (k - 1);
 }
 
-// 第 1 段：尺寸检查 + 2D 电场 + 3D 输出分配。三段拆开是为了让第 2 段能按磁纬
-// 分给不同 rank，拼回后第 3–5 段再在整网格上做；每段的表达式与串行版一字不差。
+// Stage 1: bounds check + 2D E-field + 3D output allocation. Splitting into three stages lets
+// stage 2 distribute magnetic latitudes across ranks, then stages 3–5 run on the reassembled grid;
+// expressions in every stage match the serial version verbatim.
 //
-// `extra_fields` 决定要不要产出 `phim3d` 之外那五场三维量。生产链上只有 `phim3d`
-// 有人读（`MagneticToModelLevelsInto` 与 `GeographicElectricField`，后者要的
-// ephi3d/elam3d/emz3d 由 `DynamoEField3D` 从 phim3d 现算），那五场与喂它们的 2D
-// 电场只是 Fortran 逐场对拍的口径——留着就是每步 5×4 MB 的零初始化加五路写回。
-// 关掉之后 `phim3d` 的算术一字不变（20 号 §6.99）。
+// `extra_fields` controls whether the five 3D fields besides `phim3d` are produced. In production
+// only `phim3d` is read (`MagneticToModelLevelsInto` and `GeographicElectricField`, where the latter
+// recomputes ephi3d/elam3d/emz3d on the fly from phim3d via `DynamoEField3D`); those five fields and
+// the 2D E-fields feeding them only exist for field-by-field Fortran comparison—keeping them costs
+// 5x4 MB zero-initialization plus five-way write-back per step. Disabling them leaves `phim3d` arithmetic
+// bit-identical (doc 20 §6.99).
 struct PthreedSharedState {
   MPI_Win win = MPI_WIN_NULL;
   std::size_t cap_doubles = 0;
@@ -183,9 +185,10 @@ std::expected<PthreedOutput, std::string> PthreedBegin(
 
 }  // namespace
 
-// 第 2 段：j_begin..j_end 这些磁纬行的场线垂直插值（串行版传 2..nmlat-1）。
-// 这两段与第 3–5 段都只在磁纬方向可切：每个格子的表达式只读同列的 zpot、同行的
-// 二维量，所以「按带做」与「整域做」逐位相同（护网：`PthreedTest.BandsStitchIntoTheWholeDomainBitForBit`）。
+// Stage 2: vertical interpolation along field lines for magnetic latitude rows j_begin..j_end (serial passes 2..nmlat-1).
+// Both this stage and stages 3–5 only split along magnetic latitude: each cell reads only same-column zpot
+// and same-row 2D fields, so band-by-band execution is bit-identical to whole-domain execution
+// (guarded by `PthreedTest.BandsStitchIntoTheWholeDomainBitForBit`).
 void PthreedInteriorImpl(const PthreedInput& in, const int j_begin,
                          const int j_end, double* __restrict__ phim3d,
                          PthreedOutput* out) {

@@ -1,4 +1,4 @@
-// magdyn 派生场、lamdas 电导/拖曳、ionvel ExB 漂移的单元检验。
+// Unit tests for magdyn derived fields, lamdas conductivity/drag, and ionvel ExB drift.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -23,9 +23,9 @@ namespace {
 
 using tiegcm::testing::kPi;
 
-constexpr int kNlev = 13;  // 90..210 km，步长 10 km
+constexpr int kNlev = 13;  // 90..210 km, step 10 km
 
-// 一维（按高度）大气/电离合成廓线，用于驱动 lamdas/ionvel 内核。
+// 1D (height) synthetic atmospheric/ionospheric profile driving lamdas/ionvel kernels.
 struct Profile {
   std::vector<double> ntot, o2, o1, he, n2, tn, ti, te, xnmbar;
   std::vector<double> op, o2p, nplus, n2p, nop, ne;
@@ -66,7 +66,7 @@ Profile MakeProfile() {
   return p;
 }
 
-// 把一维廓线按列平铺到 (k,i) 扁平数组。
+// Tile a 1D profile across columns into a flat (k,i) array.
 void Tile(const std::vector<double>& col, int nlon, std::vector<double>& out) {
   out.assign(static_cast<std::size_t>(kNlev) * nlon, 0.0);
   for (int i = 0; i < nlon; ++i)
@@ -114,12 +114,13 @@ double RelErr(double a, double b) {
   return (b == 0.0) ? std::fabs(a) : std::fabs(a - b) / std::fabs(b);
 }
 
-// 磁几何/磁场/电导输入装配代价高（72x144 apxparm），整个二进制只装配一次，
-// 各测试共享同一份只读上下文。网格来自 Grid::FromSpec，不依赖外部数据文件。
+// Assembling magnetic geometry/field/conductivity inputs is expensive (72x144
+// apxparm), so build once per binary and share the read-only context across
+// tests. The grid comes from Grid::FromSpec with no external data file dependency.
 struct ConductivityContext {
   tiegcm::MagneticGeometry geom;
   tiegcm::MagFieldDerived magfield;
-  int jrow = 54;  // ≈43.75°N 中纬
+  int jrow = 54;  // ~43.75 deg N mid-latitude
   std::vector<int> cols = {10, 30, 50, 70, 90, 110};
   tiegcm::ConductivityInput cond_input;
   tiegcm::ConductivityResult cond_result;
@@ -143,7 +144,7 @@ const ConductivityContext& Context() {
   return ctx;
 }
 
-// ExB 漂移输入（磁网格），随高度线性增长的合成电场。
+// ExB drift input (magnetic grid): synthetic electric field growing linearly with altitude.
 tiegcm::IonVelInput MakeIonvelInput(const tiegcm::MagneticGeometry& g, int jrow,
                                     const std::vector<int>& cols) {
   const int nlon = static_cast<int>(cols.size());
@@ -240,12 +241,13 @@ TEST(ConductivityLamdas, PositiveAndInPhysicalRange) {
   EXPECT_LT(ped_max, 1e-2) << "Pedersen 峰值不在 1e-5..1e-2 S/m";
   EXPECT_GT(hall_max, 1e-5);
   EXPECT_LT(hall_max, 5e-2) << "Hall 峰值不在 1e-5..5e-2 S/m";
-  // Pedersen 峰值应落在内层（非边界外推）。
+  // Pedersen peak must lie in an interior layer (not boundary-extrapolated).
   EXPECT_GT(ped_argmax, 0);
   EXPECT_LT(ped_argmax, kNlev - 2);
 }
 
-// 精确线性：所有带电粒子密度乘 f，ped/hall/lamda1/lxx 应严格乘 f。
+// Exact linearity: scaling all charged species densities by f must scale
+// ped/hall/lamda1/lxx by exactly f.
 TEST(ConductivityLamdas, DensityScalingIsExactlyLinear) {
   const auto& ctx = Context();
   const int nlon = ctx.cond_input.nlon;
@@ -269,7 +271,7 @@ TEST(ConductivityLamdas, DensityScalingIsExactlyLinear) {
   EXPECT_LT(rel, 1e-12) << "带电粒子密度线性标度失败，相对误差 " << rel;
 }
 
-// 无碰撞准中性极限：中性密度为 0 -> nu=0 -> ped=0、hall 相消。
+// Collisionless quasi-neutral limit: zero neutral density -> nu=0 -> ped=0 and hall cancels.
 TEST(ConductivityLamdas, CollisionlessLimitVanishes) {
   const auto& ctx = Context();
   tiegcm::ConductivityInput in = ctx.cond_input;
@@ -280,7 +282,8 @@ TEST(ConductivityLamdas, CollisionlessLimitVanishes) {
   const std::size_t nh = static_cast<std::size_t>(kNlev - 1) * in.nlon;
   for (std::size_t x = 0; x < nh; ++x) {
     EXPECT_DOUBLE_EQ(r.ped[x], 0.0) << "无碰撞时 ped 应为 0";
-    // hall 分子为 (ne - Σion)，准中性下相消；仅余浮点残差（远小于物理值 ~1e-3）。
+    // hall numerator is (ne - sum(ion)), cancelling under quasi-neutrality;
+    // only floating-point residual remains (far smaller than physical ~1e-3).
     EXPECT_LT(std::fabs(r.hall[x]), 1e-15)
         << "无碰撞时 hall 应相消为零，实为 " << r.hall[x];
   }
@@ -299,8 +302,8 @@ TEST(ConductivityIonvel, ExBDriftIsPerpendicularToB) {
       ASSERT_TRUE(std::isfinite(r.ui[c]) && std::isfinite(r.vi[c]) &&
                   std::isfinite(r.wi[c]))
           << "ionvel 漂移非有限";
-      // 漂移垂直于 B：ui*yb + vi*xb + wi*(-zb) == 0
-      // （地理东/北/上 vs 东=yb,北=xb,上=-zb）。
+      // Drift is perpendicular to B: ui*yb + vi*xb + wi*(-zb) == 0
+      // (geographic East/North/Up vs East=yb, North=xb, Up=-zb).
       const double dot =
           r.ui[c] * in.yb[i] + r.vi[c] * in.xb[i] - r.wi[c] * in.zb[i];
       const double scale =
@@ -317,7 +320,7 @@ TEST(ConductivityIonvel, ExBDriftIsPerpendicularToB) {
   EXPECT_LT(vmax, 1.0e8) << "漂移量级异常 |ui|max=" << vmax << " cm/s";
 }
 
-// ExB 漂移对电场严格线性：E -> 2E 应使 v -> 2v。
+// ExB drift is strictly linear in electric field: E -> 2E must yield v -> 2v.
 TEST(ConductivityIonvel, DriftIsLinearInElectricField) {
   const auto& ctx = Context();
   const tiegcm::IonVelInput in =
@@ -341,7 +344,7 @@ TEST(ConductivityIonvel, DriftIsLinearInElectricField) {
   EXPECT_LT(linrel, 1e-12) << "ExB 漂移对 E 非线性，相对残差 " << linrel;
 }
 
-// 零电场 -> 零漂移。
+// Zero electric field -> zero drift.
 TEST(ConductivityIonvel, ZeroFieldGivesZeroDrift) {
   const auto& ctx = Context();
   tiegcm::IonVelInput zero = MakeIonvelInput(ctx.geom, ctx.jrow, ctx.cols);
@@ -354,15 +357,17 @@ TEST(ConductivityIonvel, ZeroFieldGivesZeroDrift) {
       EXPECT_DOUBLE_EQ(v, 0.0) << "零电场时 Etot 应为 0";
 }
 
-// dyndiag 逐纬度核（AMIE 位形；E=0 时不调）。手算三列，期望值另经 docker 里
-// 独立转录的 Python 实现逐位复核（runs/oneday/check_dyndiag.py）：
-//   A 列：dip=pi/2、sndec=0（tm1=tm2=1、tm3=0），s1=2、un=3、vn=4、ui=5、vi=6、
-//         bmod=0.5 → qwind0=-26.5、qamie0=30.5（二进制精确，只差 1e-9/1e-11
-//         的十进制缩放）。
-//   B 列：dip=asin(0.5)、sndec=0.6/csdec=0.8（tm1=0.52、tm2=0.73、tm3=0.36），
-//         s1=1、un=1、vn=2、ui=3、vi=4、bmod=2 → qwind0=-82.52、qamie0=400。
-//   C 列：dip=0（guard 不过），全 0。
-// dz 恒 1000 cm：中间层 *1e-9，顶层是 (nlev-1) 层 *1e-11 的柱积分。
+// Per-latitude dyndiag kernel (AMIE configuration; not called when E=0). Three
+// hand-computed columns, with expected values independently cross-checked by a
+// Python transcription in Docker (runs/oneday/check_dyndiag.py):
+//   Col A: dip=pi/2, sndec=0 (tm1=tm2=1, tm3=0), s1=2, un=3, vn=4, ui=5, vi=6,
+//          bmod=0.5 -> qwind0=-26.5, qamie0=30.5 (binary exact, differing only
+//          by 1e-9/1e-11 decimal scaling).
+//   Col B: dip=asin(0.5), sndec=0.6/csdec=0.8 (tm1=0.52, tm2=0.73, tm3=0.36),
+//          s1=1, un=1, vn=2, ui=3, vi=4, bmod=2 -> qwind0=-82.52, qamie0=400.
+//   Col C: dip=0 (fails guard), all 0.
+// Constant dz = 1000 cm: interior levels *1e-9; top level is the column integral
+// over (nlev-1) levels *1e-11.
 TEST(DyndiagLatitude, HandComputedColumnsMatchFormulas) {
   const tiegcm::Grid grid = *tiegcm::testing::LoadOneDayGrid();
   tiegcm::State state(grid);
@@ -372,7 +377,7 @@ TEST(DyndiagLatitude, HandComputedColumnsMatchFormulas) {
   const int itp = state.itp;
   const int itc = state.itc;
   for (int k = 1; k <= nlev; ++k) {
-    // A 列（i=3）与 C 列（i=5）：同一组中性/离子输入，只差 dipmag。
+    // Col A (i=3) and Col C (i=5): same neutral/ion inputs, differing only in dipmag.
     for (const int i : {lon0, lon1}) {
       state.ped(k, i, lat) = 2.0;
       state.hall(k, i, lat) = 0.0;
@@ -382,7 +387,7 @@ TEST(DyndiagLatitude, HandComputedColumnsMatchFormulas) {
       state.vi(k, i, lat) = 6.0;
       state.z(k, i, lat, itc) = k * 1000.0;
     }
-    // B 列（i=4）：全耦合。
+    // Col B (i=4): full coupling.
     state.ped(k, lon0 + 1, lat) = 1.0;
     state.hall(k, lon0 + 1, lat) = 0.0;
     state.un(k, lon0 + 1, lat, itp) = 1.0;
@@ -429,8 +434,8 @@ TEST(DyndiagLatitude, HandComputedColumnsMatchFormulas) {
   out.famiev_sec = &famiev;
   tiegcm::DyndiagLatitude(state, itp, itc, mag, 1, nlev, lon0, lon1, lat,
                           qjitn, &out);
-  // A 列：中间层与顶层（扩展量的期望值另经独立 Python 复核，
-  // runs/oneday/check_dyndiag_ext.py）。
+  // Col A: interior and top levels (expected values for extended fields also
+  // verified by independent Python script runs/oneday/check_dyndiag_ext.py).
   for (int k = 1; k <= ncalc; ++k) {
     EXPECT_DOUBLE_EQ(qwind(k, lon0, lat), -2.65e-8);
     EXPECT_DOUBLE_EQ(qamie(k, lon0, lat), 3.05e-8);
@@ -448,28 +453,29 @@ TEST(DyndiagLatitude, HandComputedColumnsMatchFormulas) {
   EXPECT_NEAR(qamie(nlev, lon0, lat), ncalc * 3.05e-7, 1.0e-18);
   EXPECT_NEAR(wtot(nlev, lon0, lat), ncalc * 1.1e-7, 1.0e-18);
   EXPECT_NEAR(work(nlev, lon0, lat), ncalc * 7e-8, 1.0e-18);
-  // 顶层 ped/hall 是高度积分的电导：dz=1000/s1=2 → 每层 20。
+  // Top-level ped/hall are height-integrated conductances: dz=1000 / s1=2 -> 20 per layer.
   EXPECT_NEAR(ped(nlev, lon0, lat), ncalc * 20.0, 1.0e-9);
   EXPECT_DOUBLE_EQ(hall(nlev, lon0, lat), 0.0);
-  // qjoule 顶层 Fortran 未赋值，C++ 侧保持 0。
+  // Top level of qjoule is unassigned in Fortran; stays 0 in C++.
   EXPECT_DOUBLE_EQ(qjoule(nlev, lon0, lat), 0.0);
-  // B 列：tm3 全开。
+  // Col B: tm3 fully active.
   for (int k = 1; k <= ncalc; ++k) {
     EXPECT_DOUBLE_EQ(qwind(k, lon0 + 1, lat), -8.252e-8);
     EXPECT_DOUBLE_EQ(qamie(k, lon0 + 1, lat), 4.0e-7);
     EXPECT_DOUBLE_EQ(wtot(k, lon0 + 1, lat), 3.56e-7);
     EXPECT_DOUBLE_EQ(work(k, lon0 + 1, lat), 3.852e-8);
     EXPECT_DOUBLE_EQ(fwindu(k, lon0 + 1, lat), -2.72e-8);
-    // 4.0000000000000038e-10：短字面量 4e-10 舍入到相邻 double（…001），
-    // Fortran 结合序（(1-sn2) 实算 + 左结合）给出 …038，已由同序 Python 复核
-    // （runs/oneday/check_dyndiag_ext.py 注明 short-literal 陷阱）。
+    // 4.0000000000000038e-10: short literal 4e-10 rounds to the adjacent
+    // double (...001); Fortran's evaluation order (actual (1-sn2) + left
+    // associativity) yields ...038, verified by same-order Python
+    // (runs/oneday/check_dyndiag_ext.py notes the short-literal pitfall).
     EXPECT_DOUBLE_EQ(fwindv(k, lon0 + 1, lat), 4.0000000000000038e-10);
     EXPECT_DOUBLE_EQ(famieu(k, lon0 + 1, lat), 1.6e-7);
     EXPECT_DOUBLE_EQ(famiev(k, lon0 + 1, lat), -1.2e-7);
   }
   EXPECT_NEAR(qwind(nlev, lon0 + 1, lat), ncalc * -8.252e-7, 1.0e-18);
   EXPECT_NEAR(qamie(nlev, lon0 + 1, lat), ncalc * 4.0e-6, 1.0e-18);
-  // C 列：guard 不过，全 0（含顶层）；但 ped/hall/qjoule 拷贝不受 guard 影响。
+  // Col C: fails guard, all 0 (including top level); ped/hall/qjoule copies are unaffected by guard.
   for (int k = 1; k <= nlev; ++k) {
     EXPECT_EQ(qwind(k, lon1, lat), 0.0);
     EXPECT_EQ(qamie(k, lon1, lat), 0.0);
@@ -484,12 +490,12 @@ TEST(DyndiagLatitude, HandComputedColumnsMatchFormulas) {
   }
 }
 
-// GAMERA 钳位（ionvel.F:104-110）：gamera_clamp 开时 ui/vi 钳到 ±2000 m/s
-// （即 ±200000 cm/s），wi 与 Etot 不动；关时原样。
+// GAMERA clamp (ionvel.F:104-110): when gamera_clamp is on, clamp ui/vi to
+// +/-2000 m/s (i.e. +/-200000 cm/s) while leaving wi and Etot untouched; when off, keep unchanged.
 TEST(ConductivityIonvel, GameraClampLimitsUiViToTwoKmPerSecond) {
   const auto& ctx = Context();
   tiegcm::IonVelInput in = MakeIonvelInput(ctx.geom, ctx.jrow, ctx.cols);
-  // 基档 max|u,v| ~0.78 cm/s（线性），放大 1e6 倍后远超 2 km/s（±200000 cm/s）。
+  // Baseline max|u,v| ~0.78 cm/s (linear); scaling by 1e6 far exceeds 2 km/s (+/-200000 cm/s).
   for (auto* v : {&in.ex, &in.ey, &in.ez})
     for (double& x : *v) x *= 1.0e6;
   const tiegcm::IonVelResult plain = tiegcm::IonvelColumn(in);
@@ -506,10 +512,10 @@ TEST(ConductivityIonvel, GameraClampLimitsUiViToTwoKmPerSecond) {
   for (std::size_t c = 0; c < clamped.ui.size(); ++c) {
     EXPECT_LE(std::fabs(clamped.ui[c]), 200000.0) << "ui 未钳 @c=" << c;
     EXPECT_LE(std::fabs(clamped.vi[c]), 200000.0) << "vi 未钳 @c=" << c;
-    // wi 与 Etot 不钳：与未钳版逐位相同。
+    // wi and Etot are not clamped: bit-identical to the unclamped run.
     EXPECT_DOUBLE_EQ(clamped.wi[c], plain.wi[c]) << "wi 被钳了 @c=" << c;
     EXPECT_DOUBLE_EQ(clamped.Etot[c], plain.Etot[c]) << "Etot 被钳了 @c=" << c;
-    // 未超的格点钳位前后相同。
+    // Grid points within bounds remain unchanged before and after clamping.
     if (std::fabs(plain.ui[c]) <= 200000.0) {
       EXPECT_DOUBLE_EQ(clamped.ui[c], plain.ui[c]) << "未超也变了 @c=" << c;
     } else {
@@ -520,8 +526,9 @@ TEST(ConductivityIonvel, GameraClampLimitsUiViToTwoKmPerSecond) {
   }
 }
 
-// amieoutput.F:24-50 的 FAC：fwindu 线性时散度是常数，fwindv 为 0 时纬向项为 0。
-// hand 值：((i+1-(i-1))/0.1)/((2*6.481e6*0.5)/(-1)) = 20/-6.481e6。
+// FAC from amieoutput.F:24-50: when fwindu is linear, divergence is constant,
+// and when fwindv is 0 the meridional term vanishes.
+// Hand value: ((i+1-(i-1))/0.1)/((2*6.481e6*0.5)/(-1)) = 20/-6.481e6.
 TEST(AmieFac, LinearCurrentGivesConstantDivergenceOverDenominator) {
   const int lon0 = 3, lon1 = 5, lat = 40, nlev = 2;
   auto mkvol = [&]() {
@@ -563,9 +570,10 @@ TEST(AmieFac, LinearCurrentGivesConstantDivergenceOverDenominator) {
       EXPECT_DOUBLE_EQ(famie(k, i, lat), 40.0 / denom);
     }
   }
-  // 结合顺序 X/A/B（amieoutput.F 的左结合）：dip=1.0 时 sin²=0.708，
-  // X/(A/B) 的误读会给出 -2.597e-6 而不是 -3.667e-6（独立 Python 算过）。
-  // dip=π/2 的上面两档 sin²=1，看不出区别。
+  // Evaluation order X/A/B (left-associative in amieoutput.F): at dip=1.0,
+  // sin^2=0.708; misreading as X/(A/B) gives -2.597e-6 instead of -3.667e-6
+  // (independently verified in Python). The dip=pi/2 cases above have sin^2=1,
+  // hiding the distinction.
   for (double& d : dip) d = 1.0;
   fwind.Fill(0.0);
   famie.Fill(0.0);
@@ -576,14 +584,14 @@ TEST(AmieFac, LinearCurrentGivesConstantDivergenceOverDenominator) {
       EXPECT_DOUBLE_EQ(famie(k, i, lat), -7.3346403689438124e-06);
     }
   }
-  // |dip|<=0.55 的格点保持 0（生产侧每次 FAC 前整场清零，这里同理）。
+  // Points with |dip|<=0.55 remain 0 (production zeroes the field before each FAC pass; same here).
   dip[1] = 0.1;
   fwind.Fill(0.0);
   famie.Fill(0.0);
   tiegcm::AmieFacLatitude(fac, 1, nlev, lon0, lon1, lat, &fwind, &famie);
   EXPECT_DOUBLE_EQ(fwind(1, lon0 + 1, lat), 0.0);
   EXPECT_DOUBLE_EQ(famie(1, lon0 + 1, lat), 0.0);
-  // 南极行：(f(2)-f(1))/re/dphi，其中 f(1) 是主循环跳过的 0。
+  // South pole row: (f(2)-f(1))/re/dphi, where f(1) is 0 skipped by the main loop.
   fwind(1, lon0, 2) = 3.0;
   fwind(2, lon0, 2) = 5.0;
   famie(1, lon0, 2) = 6.0;

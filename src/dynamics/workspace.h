@@ -7,32 +7,36 @@
 
 namespace tiegcm {
 
-// dt 及其直接输入。下标范围与 State 的局部场相同，没有时间维。
+// dt and its direct inputs. Index ranges match State's local fields, without a time dimension.
 struct ThermalWorkspace {
   ThermalWorkspace(const Grid& grid, int lon0, int lon1, int lat0, int lat1);
 
-  // 上一时刻的底边界，来自源历史，dt/duv 结束时改成刚用过的新边界。
+  // Previous-step lower boundaries from source history; updated to the newly used
+  // boundaries at the end of dt/duv.
   Surface tlbc;
   Surface ulbc;
   Surface vlbc;
   Surface ulbc_nm;
   Surface vlbc_nm;
   Surface tlbc_nm;
-  // 本步 tuvz_lbc 的新边界。dt 读 t_lbc 和 z_lbc；u_lbc、v_lbc 留给 duv。
+  // New boundaries from tuvz_lbc for this step. dt reads t_lbc and z_lbc;
+  // u_lbc and v_lbc are kept for duv.
   Surface t_lbc;
   Surface u_lbc;
   Surface v_lbc;
   Surface z_lbc;
 
-  // chapman.F:71 的模块量 chi（太阳天顶角，弧度），下标 (i, lat)。Chapman 每
-  // 个纬度带算一遍，原来算完就丢；oplus 的 opflux（oplus.F:287-295）要按 80/100
-  // 度的判据取它，所以留在这里。Fortran 的声明是 (nlonp4,-1:nlat+2)，但写与读
-  // 都只在 i=lon0:lon1、j=lat0:lat1，与 Surface 的形状一致。
+  // Module variable chi from chapman.F:71 (solar zenith angle, radians), indexed
+  // (i, lat). Chapman recomputes it per latitude band and originally discards it;
+  // opflux in oplus (oplus.F:287-295) checks it against 80/100 deg thresholds, so
+  // it is retained here. Fortran declares (nlonp4,-1:nlat+2), but reads/writes
+  // only occur on i=lon0:lon1, j=lat0:lat1, matching Surface's shape.
   Surface chi;
-  // aurora.F:180 的 qteaur（nlonp4,nlat）。aurora 关着时保持 0；开着时每个
-  // 纬度都写，settei 把它加进上边界热流 fed/fen。只在 lon0:lon1、lat0:lat1 上用。
+  // qteaur (nlonp4,nlat) from aurora.F:180. Stays 0 when aurora is off; when on,
+  // written at every latitude and added by settei to upper-boundary heat flux
+  // fed/fen. Used only on lon0:lon1, lat0:lat1.
   Surface qteaur;
-  // mkdiag_CUSP/DRIZZLE/ALFA/NFLUX/EFLUX 的二维面。CUSP 已乘 ec，DRIZZLE 已乘 ed。
+  // 2D surfaces for mkdiag_CUSP/DRIZZLE/ALFA/NFLUX/EFLUX. CUSP includes ec; DRIZZLE includes ed.
   Surface cusp;
   Surface drizzle;
   Surface alfa;
@@ -95,20 +99,24 @@ struct ThermalWorkspace {
   Field<3> qop2p;
   Field<3> qop2d;
   Field<3> qji_tn;
-  // qjoule_ti 的产物（qjoule.F:9-90）：进 settei 的离子焦耳加热，只到 lev1-1。
-  // 与 qji_tn 同为三维、无时间层；E=0 时 ui/vi/wi=0，它并不为 0（中性风与
-  // O+ 部分压驱动的项还在）。
+  // Output of qjoule_ti (qjoule.F:9-90): ion Joule heating fed into settei, up
+  // to lev1-1 only. Like qji_tn, it is 3D with no time level; when E=0,
+  // ui/vi/wi=0, yet it remains nonzero (neutral wind and O+ partial pressure
+  // driving terms persist).
   Field<3> qji_ti;
-  // 次历史诊断。生产者写完才有意义：回显帧还没跑到那一步时写出方不定义它们。
+  // Secondary history diagnostics. Meaningful only after producers run; writers
+  // leave them undefined on echo frames before those routines execute.
   Field<3> co2_cool;
   Field<3> no_cool;
   Field<3> heating;
   Field<3> den;
-  // dyndiag 的 3D 诊断（只有 amie active 才算，Fortran 的 iamie>0 门）。
-  // 整列含顶层柱积分（*1e-11），中间层 *1e-9——Fortran 原样混量级。
-  // amieoutput 的 10 个次历史名（DEN_TEC 除外，Fortran 写的是从未赋值的数组，
-  // 不复现）：ped/hall_sec 走 sigma 拷贝 + 顶层高度积分；qjoule_sec 走 qji_tn；
-  // work/wtot/fwindu/v/famieu/v 由本核的电流公式产出，顶层是柱积分。
+  // 3D diagnostics from dyndiag (computed only when amie is active, Fortran
+  // iamie>0 gate). Full column including top-level column integral (*1e-11),
+  // interior levels *1e-9—matching Fortran's mixed scaling.
+  // 10 secondary history names from amieoutput (excluding DEN_TEC, where Fortran
+  // writes an unassigned array—not reproduced): ped/hall_sec copy sigma + top-level
+  // height integral; qjoule_sec uses qji_tn; work/wtot/fwindu/v/famieu/v are
+  // produced by this kernel's current formulas, with column integrals at top level.
   Field<3> qamie_sec;
   Field<3> qwind_sec;
   Field<3> ped_sec;
@@ -120,10 +128,10 @@ struct ThermalWorkspace {
   Field<3> fwindv_sec;
   Field<3> famieu_sec;
   Field<3> famiev_sec;
-  // amieoutput 的 FWIND/FAMIE（FAC 本步输出，addfld 用；晕区不需要）。
+  // FWIND/FAMIE from amieoutput (current-step FAC output for addfld; no halos needed).
   Field<3> fwind_sec;
   Field<3> famie_sec;
-  // QJH_TOT = qamie+qwind（amieoutput.F 的局部分量，addfld 用）。
+  // QJH_TOT = qamie+qwind (local component from amieoutput.F, for addfld).
   Field<3> qjh_tot_sec;
 };
 

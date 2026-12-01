@@ -37,7 +37,7 @@ void CalculateCircumstances(const double* elements, const double* observer,
   c[7] = FortranModulo((elements[19] * t + elements[18]) * t + elements[17],
                        360.0) *
          kDtr;
-  // l1' / l2' 用的是上一次留下的 zeta。本趟的 zeta 要等 xi/eta 算完才写。
+  // l1' / l2' use zeta from the previous pass; this pass's zeta is written after xi/eta.
   if (type == -2 || type == 0 || type == 2) {
     c[8] = (elements[22] * t + elements[21]) * t + elements[20];
     c[14] = 2 * elements[22] * t + elements[21];

@@ -9,7 +9,7 @@
 
 namespace tiegcm {
 
-// 列主序场。operator() 使用包含端点的 Fortran 下标，原点可以为负。
+// Column-major field. operator() uses inclusive Fortran indices; origins may be negative.
 template <std::size_t Rank>
 class Field {
  public:
@@ -30,15 +30,16 @@ class Field {
     storage_.assign(count, 0.0);
   }
 
-  // 只读的下标原点与每维长度，供测试断言分配范围（operator() 本身不做边界
-  // 检查，越界下标会静默回绕）。
+  // Read-only index origin and per-axis extent for tests asserting allocation
+  // bounds (operator() itself performs no bounds checking; out-of-range
+  // indices silently wrap).
   [[nodiscard]] const std::array<int, Rank>& Origin() const { return origin_; }
   [[nodiscard]] const std::array<std::size_t, Rank>& Extent() const {
     return extent_;
   }
 
-  // 整块赋值，对应 Fortran 的数组值赋值（`he = pshelb`，rdsource.F:181-182）：
-  // 连晕区与另一个时间层一起写，这是 Fortran 语义的一部分，不是优化。
+  // Whole-array assignment matching Fortran array assignment (`he = pshelb`, rdsource.F:181-182):
+  // writes halos and the other time level together; this is part of Fortran semantics, not an optimization.
   void Fill(double value) { storage_.assign(storage_.size(), value); }
 
   [[nodiscard]] double& operator()(int k, int i, int j)
@@ -62,9 +63,10 @@ class Field {
     return At(k, i, j, t);
   }
 
-  // Fortran 的数组切片 f(:, lon_first:lon_last, j)，trsolv 那一类按 (k,i) 扁平
-  // 索引的内核就靠它。列主序下固定 j 的这一段本来就是连续的：先导维 k 的步长为 1，
-  // i 的步长正好是 k 的长度，所以不需要搬一遍。长度 = 每列的层数 × 经度个数。
+  // Fortran array slice f(:, lon_first:lon_last, j), used by kernels such as
+  // trsolv that flatten (k,i) indexing. Under column-major layout, this
+  // fixed-j slice is already contiguous: leading dimension k has stride 1, and
+  // i has stride equal to the k extent, so no copy is needed. Length = levels per column * number of longitudes.
   [[nodiscard]] std::span<double> LongitudeSlice(int lon_first, int lon_last,
                                                  int j)
     requires(Rank == 3)
@@ -85,8 +87,8 @@ class Field {
         storage_.data() + Offset(origin_[0], lon_first, j), count);
   }
 
-  // i 方向的一段（其余下标固定）：第一轴步长恒为 1，连续，是 ColumnK 在
-  // i 循环上的镜像（comp 装配那类 k 在外、i 在内的循环用它）。
+  // Slice along i (other indices fixed): first-axis stride is always 1
+  // (contiguous), mirroring ColumnK for i-inner loops (such as comp assembly).
   template <typename... Suf>
   [[nodiscard]] std::span<double> ISlice(int i_first, int i_last, Suf... suf) {
     static_assert(1 + sizeof...(Suf) == Rank);
@@ -103,9 +105,10 @@ class Field {
         static_cast<std::size_t>(i_last - i_first + 1));
   }
 
-  // k 方向的一列（固定其余下标）：先导维 k 的步长为 1，连续。热循环里用它
-  // 代替逐格 operator()——既省掉每格的 Offset 乘加链，也让 -O3 看到单元步长
-  // 做自动向量化。算术次序与逐格写法逐字相同，逐位不变。
+  // Column along k (other indices fixed): leading dimension k has stride 1
+  // (contiguous). Used in hot loops instead of per-element operator() -- avoids
+  // the Offset multiply-add chain per cell and exposes unit stride to -O3
+  // auto-vectorization. Arithmetic order is identical to per-cell indexing, bit-for-bit unchanged.
   [[nodiscard]] std::span<double> ColumnK(int k_first, int k_last, int i, int j)
     requires(Rank == 3)
   {

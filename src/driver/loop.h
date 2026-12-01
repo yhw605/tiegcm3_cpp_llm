@@ -12,9 +12,9 @@
 
 namespace tiegcm {
 
-// advance.F 主循环用到的时钟和两条历史。nstep 为 0 时只回显源场。
-// start_year/start_day/calendar_advance 只用于把 ModelTime.time.year 按
-// CalendarOf 折算（§7-13）；time.day 保持 unwrapped，落格/iter 不动。
+// Clock and two histories used by the advance.F main loop. When nstep is 0, only echoes the source fields.
+// start_year/start_day/calendar_advance are only used to convert ModelTime.time.year via
+// CalendarOf (§7-13); time.day stays unwrapped and grid/iter are untouched.
 struct TimeLoop {
   ModelTime start;
   int start_year = 0;
@@ -27,10 +27,10 @@ struct TimeLoop {
   bool echo_source = true;
 };
 
-// 空回调跳过。istep>=1 的顺序与 advance 一致：
-// 准备（下边界）、电位、动力学、发电机、到点则从 itc 写历史、
-// 交换 itp/itc、再填新的 itp 晕区。
-// 第 0 步只从 itp 回显源场。
+// Null callbacks are skipped. For istep>=1 the order matches advance:
+// prepare (lower boundary), potential, dynamics, dynamo, write from itc when due,
+// swap itp/itc, then fill halos for the new itp.
+// Step 0 only echoes the source fields from itp.
 struct LoopHooks {
   std::function<std::expected<void, std::string>(int istep, ModelTime time)>
       prepare;
@@ -57,7 +57,7 @@ struct StepRecord {
   bool secondary = false;
 };
 
-// 写出时刻的记录。state 在循环内被交换；失败时停在出错的那一步，不再交换。
+// Records of written steps. state is swapped inside the loop; on failure, stops at the failing step without swapping.
 [[nodiscard]] std::expected<std::vector<StepRecord>, std::string> RunTimeLoop(
     const TimeLoop& loop, State* state, const LoopHooks& hooks);
 

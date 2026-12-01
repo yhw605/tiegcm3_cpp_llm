@@ -7,8 +7,8 @@
 
 namespace tiegcm {
 
-// lsqdsq.F。north/here/south 用 (k, i) 取值，i 含 lon0-1 与 lon1+1。
-// fout 按 (k, i) 列主序，i 从 lon0 到 lon1，层数是 lev1-lev0+1。
+// lsqdsq.F. north/here/south are indexed with (k, i), where i includes lon0-1 and lon1+1.
+// fout is column-major in (k, i), with i from lon0 to lon1 and lev1-lev0+1 levels.
 template <class Sample>
 void LsqDsq(const DerivedConstants& constants, int lat, int lon0, int lon1,
             int lev0, int lev1, const Sample& north, const Sample& here,

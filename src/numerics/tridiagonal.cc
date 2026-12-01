@@ -32,9 +32,10 @@ void SolveTridiagonal(std::span<const double> a, std::span<const double> b,
   const int blocked_end = lon_begin + (ncols / 4) * 4;
   const std::size_t k0_off = static_cast<std::size_t>(k1 - lev0);
 
-  // 融合前向消元与前向代换：w1 留在寄存器、w3 直接写入 x，省掉 w1/w3 两份缓冲与一遍扫描。
-  // 算术次序与原三遍循环逐字相同（c[prev]/w1[prev]、b[cur]-a[cur]*w2[prev]、
-  // (f[cur]-a[cur]*w3[prev])/w1[cur]、w3[cur]-w2[cur]*x[above]），结果逐位一致。
+  // Fused forward elimination and forward substitution: keep w1 in registers and write w3 directly into x,
+  // eliminating two buffers (w1/w3) and one pass. Arithmetic order matches the original three-pass loop verbatim
+  // (c[prev]/w1[prev], b[cur]-a[cur]*w2[prev], (f[cur]-a[cur]*w3[prev])/w1[cur], w3[cur]-w2[cur]*x[above])
+  // for bit-exact results.
   for (int ib = lon_begin; ib < blocked_end; ib += 4) {
     const std::size_t base0 =
         static_cast<std::size_t>(ib - lon0) * static_cast<std::size_t>(nlev);

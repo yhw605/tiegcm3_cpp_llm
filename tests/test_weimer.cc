@@ -1,7 +1,8 @@
-// 交叉验证：纯 C++ Weimer 2005 移植 (WeimerModel) 与 Fortran 参考后端
-// (WeimerFortranBackend -> wei05sc_ref.F90)。两者消费完全相同的系数原始字节，
-// 逐点比对 bndyfitr / 电位 / 场向电流因子 / 偶极倾角 / 年积日换算。
-// 依赖外部系数文件；缺失时整组跳过。
+// Cross-validation: pure C++ Weimer 2005 port (WeimerModel) vs Fortran
+// reference backend (WeimerFortranBackend -> wei05sc_ref.F90). Both consume
+// the exact same raw coefficient bytes and compare bndyfitr / potential /
+// field-aligned current factor / dipole tilt / day-of-year conversion point by
+// point. Depends on external coefficient file; whole suite skipped if missing.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -24,14 +25,14 @@ namespace {
 using tiegcm::testing::kRtd;
 using tiegcm::testing::WeimerCoeffsPath;
 
-constexpr double kRelTol = 1e-6;    // 相对误差上限
-constexpr double kAbsFloor = 1e-9;  // 绝对误差下限（避免 0 附近相对误差爆炸）
+constexpr double kRelTol = 1e-6;    // Relative error upper bound
+constexpr double kAbsFloor = 1e-9;  // Absolute error floor (avoids relative error blow-up near 0)
 
 struct ImfCase {
   double angle, bt, tilt, swvel, swden;
 };
 
-// 加载系数；缺失/失败时通过 GTEST_SKIP 跳过调用它的测试。
+// Load coefficients; skip calling tests via GTEST_SKIP if missing or failed.
 class WeimerTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -50,8 +51,8 @@ class WeimerTest : public ::testing::Test {
   std::unique_ptr<tiegcm::WeimerFortranBackend> fb;
 };
 
-// 比对一个标量场（epot 或 mpfac）在一组 (lat, mlt) 点上的两个后端结果。
-// 返回最大相对误差；顺带回传出现该绝对误差极值的点，便于诊断。
+// Compare both backends on a scalar field (epot or mpfac) over (lat, mlt) points.
+// Returns max relative error and reports the point of max absolute error for diagnostics.
 template <typename Fn1, typename Fn2>
 double MaxRelDiff(Fn1 cpp_fn, Fn2 for_fn, double* worst_abs, double* wlat,
                   double* wmlt) {
@@ -77,7 +78,7 @@ double MaxRelDiff(Fn1 cpp_fn, Fn2 for_fn, double* worst_abs, double* wlat,
   return maxrel;
 }
 
-// 偶极倾角：跨年份/季节/世界时。
+// Dipole tilt: across years, seasons, and UT.
 TEST_F(WeimerTest, DipoleTiltMatchesFortran) {
   const double dates[][4] = {{2002, 3, 22, 0.0},
                              {2002, 6, 21, 12.5},
@@ -95,7 +96,7 @@ TEST_F(WeimerTest, DipoleTiltMatchesFortran) {
   }
 }
 
-// 年积日 -> 月/日（含闰年）。
+// Day of year -> month/day (including leap year).
 TEST_F(WeimerTest, Cvt2mdMatchesFortran) {
   for (int yr : {2001, 2004}) {
     for (int nda = 1; nda <= 365; nda += 37) {
@@ -166,8 +167,9 @@ TEST_F(WeimerTest, MpFacMatchesFortranAcrossImfCases) {
   }
 }
 
-// 编排验证：C++ WeimerPotentialModel（经 HighLatPotential 接口）在整张磁网格上
-// 装配的 phihm / ctpoten，与直接按 weimer05 逐点半球编排的 Fortran 参考一致。
+// Orchestration check: phihm / ctpoten assembled on the full magnetic grid by
+// C++ WeimerPotentialModel (via HighLatPotential) match the Fortran reference
+// orchestrated per point and hemisphere following weimer05.
 TEST_F(WeimerTest, HighLatPotentialOrchestrationMatchesFortran) {
   const tiegcm::Grid grid = *tiegcm::testing::LoadOneDayGrid();
   const tiegcm::MagneticGrid mg = tiegcm::MagneticGrid::FromGrid(grid);
@@ -175,7 +177,7 @@ TEST_F(WeimerTest, HighLatPotentialOrchestrationMatchesFortran) {
   const std::size_t nmlonp1 = static_cast<std::size_t>(nmlon + 1);
   const int nmlat0 = (nmlat + 1) / 2;
 
-  // 太阳偶极经度（弧度）。两个编排共用同一值，故取一代表性常数即可。
+  // Solar dipole longitude (rad). Shared by both orchestrations, so a representative constant suffices.
   const double sunlon_rad = -106.4 / kRtd;
 
   tiegcm::HighLatInput in;
@@ -188,7 +190,7 @@ TEST_F(WeimerTest, HighLatPotentialOrchestrationMatchesFortran) {
   in.swden = 8.0;
   in.power = 18.0;
 
-  // --- 参考：Fortran 后端，按 weimer05 逐点半球编排 ---
+  // --- Reference: Fortran backend, orchestrated per point and hemisphere per weimer05 ---
   double by = in.by_imf, bz = in.bz_imf;
   if (by == 0.0 && bz == 0.0) bz = 0.01;
   const double bt = std::sqrt(by * by + bz * bz);
@@ -227,13 +229,13 @@ TEST_F(WeimerTest, HighLatPotentialOrchestrationMatchesFortran) {
   }
   const double ref_ctpoten = 0.5 * (weictpoten[0] + weictpoten[1]);
 
-  // --- 被测：C++ 接口 ---
+  // --- System under test: C++ interface ---
   auto model = tiegcm::MakeHighLatPotential("WEIMER", path_);
   ASSERT_TRUE(model.has_value()) << model.error();
   const tiegcm::HighLatOutput out = (*model)->Compute(mg, sunlon_rad, in);
 
   ASSERT_EQ(out.phihm.size(), ref.size()) << "phihm 尺寸不符";
-  constexpr double kAbsTol = 1e-3;  // V：亚毫伏，远超物理意义
+  constexpr double kAbsTol = 1e-3;  // V: sub-millivolt, well below physical significance
   double maxrel = 0.0, maxabs = 0.0;
   for (std::size_t k = 0; k < ref.size(); ++k) {
     const double absdiff = std::fabs(out.phihm[k] - ref[k]);
@@ -241,7 +243,7 @@ TEST_F(WeimerTest, HighLatPotentialOrchestrationMatchesFortran) {
     const double rel = denom > kAbsFloor ? absdiff / denom : absdiff;
     maxrel = std::max(maxrel, rel);
     maxabs = std::max(maxabs, absdiff);
-    // 逐点：相对误差或绝对误差任一达标即可。
+    // Pointwise: either relative or absolute tolerance satisfied.
     EXPECT_TRUE(rel < kRelTol || absdiff < kAbsTol)
         << "编排 phihm 逐点误差超限 @" << k << " rel=" << rel;
   }
@@ -252,7 +254,7 @@ TEST_F(WeimerTest, HighLatPotentialOrchestrationMatchesFortran) {
               ctdiff < 1e-4)
       << "ctpoten 不一致: cpp=" << out.ctpoten << " for=" << ref_ctpoten;
 
-  // wei05loc：theta0 = (bndyfitr/2) 度转弧度，offc = 4.2°，dskofc = 0。
+  // wei05loc: theta0 = (bndyfitr/2) deg to rad, offc = 4.2°, dskofc = 0.
   ASSERT_TRUE(out.has_weimer_oval);
   const double dtr = 1.0 / kRtd;
   double byloc = in.by_imf;
@@ -276,7 +278,7 @@ TEST_F(WeimerTest, HighLatPotentialOrchestrationMatchesFortran) {
   }
 }
 
-// Heelis 适配器：接口输出应与直接调 HeelisPotential 完全一致。
+// Heelis adapter: interface output must match calling HeelisPotential directly.
 TEST_F(WeimerTest, HeelisAdapterMatchesDirectKernel) {
   const tiegcm::Grid grid = *tiegcm::testing::LoadOneDayGrid();
   const tiegcm::MagneticGrid mg = tiegcm::MagneticGrid::FromGrid(grid);

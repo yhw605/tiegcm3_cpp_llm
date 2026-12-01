@@ -66,10 +66,11 @@ TEST(PressureGradient, LinearLongitudeHasConstantZonalSlope) {
   EXPECT_NEAR(zp[static_cast<std::size_t>(at)], 0.0, 1e-8);
 }
 
-// glp 的周期覆盖（duv.F:647-649）：ztmp 的周期列必须换成内部列的副本，
-// 且 ntask_lon==1 时也必须执行。dt 的三对角解不写周期列，首步的 tn_upd 周期列
-// 还是 0；漏掉这一步会让首尾四个经度列的风场差出上万 cm/s（2026-10-17 实测
-// UN 14841.9 → 0.0046）。
+// Periodic overwrite in glp (duv.F:647-649): periodic columns of ztmp must be
+// replaced with copies of interior columns even when ntask_lon==1. dt's tridiagonal
+// solve does not write periodic columns, so tn_upd periodic columns remain 0 on the
+// first step; omitting this causes >1e4 cm/s wind errors on the first/last four
+// longitude columns (measured 2026-10-17: UN 14841.9 -> 0.0046).
 TEST(PressureGradient, PeriodicColumnsAreOverwrittenEvenOnOneTask) {
   const tiegcm::Grid grid = CoarseGrid();
   const tiegcm::DerivedConstants constants(grid, 60, 0);
@@ -95,7 +96,7 @@ TEST(PressureGradient, PeriodicColumnsAreOverwrittenEvenOnOneTask) {
   };
   fill(poisoned);
   fill(manual);
-  // poisoned：周期列是任意值；manual：周期列是内部列的正确副本。
+  // poisoned: periodic columns hold arbitrary values; manual: exact copies of interior columns.
   for (int j = -1; j <= nlat + 2; ++j) {
     for (int k = 1; k <= nlev; ++k) {
       poisoned.tn(k, 1, j, poisoned.itc) = -12345;

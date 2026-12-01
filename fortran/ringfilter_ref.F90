@@ -1,16 +1,20 @@
-! ringfilter.F 的自足参考拷贝，用于对拍 C++ 的 dynamics::RingFilter（WP2a）。
+! Self-contained reference copy of ringfilter.F for validating C++
+! dynamics::RingFilter (WP2a).
 !
-! 与 tiegcm/src/ringfilter.F 的差别只有三处，算法逐行照抄：
-!   1. 去掉 params_module / cons_module 依赖：nlon、nlat、dlamda、nlat_filter、
-!      chunk_array 全部经 bind(C) 从 C++ 注入。
-!   2. f 的布局换成 (层, 经度)、层最快，与 C++ Field<3> 在固定 lat 上的连续切片
-!      一致；原版是 (经度, 层)。f 按 assumed-size 传，槽位 = (k-lev0+1) +
-!      nlev*(I-1)，I 是 1..nlon+4 的数组经度。
-!   3. `trim(name)=='OPLUS'` 换成整数开关 oplus（0=分段线性，1=分段二次）。
-!      原版 nchnk 那一段里的 OPLUS 分支只剩一句无副作用的赋值（真正生效的行被
-!      注释掉了），这里原样保留。
+! Only three differences from tiegcm/src/ringfilter.F; the algorithm is copied
+! line-for-line:
+!   1. Strip params_module / cons_module dependencies: nlon, nlat, dlamda,
+!      nlat_filter, and chunk_array are all injected from C++ via bind(C).
+!   2. Array layout of f is changed to (level, lon) with level fastest, matching
+!      a contiguous slice of C++ Field<3> at fixed lat; the original is
+!      (lon, level). f is passed as assumed-size with slot = (k-lev0+1) +
+!      nlev*(I-1), where I is 1..nlon+4 array longitude.
+!   3. `trim(name)=='OPLUS'` is replaced by integer switch oplus (0=piecewise
+!      linear, 1=piecewise quadratic). In the original nchnk block, the OPLUS
+!      branch has only a side-effect-free assignment left (the effective line was
+!      commented out); preserved verbatim here.
 !
-! tiegcm/src 下的原版零改动。
+! The original under tiegcm/src is untouched.
 
 subroutine ringfilter_ref(f, nlon, nlat, lev0, lev1, order, lat, oplus, &
      dlamda, nlat_filter, chunk_array) bind(C, name='ringfilter_ref')

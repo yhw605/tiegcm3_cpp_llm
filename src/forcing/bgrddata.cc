@@ -10,7 +10,7 @@ namespace {
 
 constexpr int kNmonth = 12;
 constexpr int kNhour = 24;
-// 非闰年月中点（bgrd_data.F 的 ndmon_nl，永远按非闰年）。
+// Non-leap-year mid-month days (ndmon_nl in bgrd_data.F, always non-leap year).
 constexpr int kMidMonthDay[13] = {15, 46, 74,  105, 135, 166, 196,
                                   227, 258, 288, 319, 349, 380};
 
@@ -38,7 +38,7 @@ std::expected<BgrdTable, std::string> LoadBgrddata(
     return true;
   };
   int nmonth = 0, nhour = 0, nlon_rd = 0, nlat_rd = 0;
-  // Fortran 那边维名对不上或长度不对都是 shutdown，这里走 expected。
+  // Fortran shuts down on mismatched dim names or lengths; here we return expected.
   if (!dim_len("nmonth", &nmonth) || nmonth != kNmonth) {
     nc_close(ncid);
     return std::unexpected("LoadBgrddata: nmonth 维不对");
@@ -70,7 +70,7 @@ std::expected<BgrdTable, std::string> LoadBgrddata(
     int id = -1;
     if (nc_inq_varid(ncid, name, &id) != NC_NOERR) return false;
     if (nc_get_var_double(ncid, id, dst.data()) != NC_NOERR) return false;
-    // Fortran 在读入时做单位换算（*100），插值用的是换算后的值。
+    // Fortran applies unit conversion (*100) on read; interpolation uses converted values.
     if (scale != 1.0) {
       for (double& v : dst) v *= scale;
     }
@@ -103,9 +103,9 @@ std::expected<BgrdField, std::string> InterpBgrddata(const BgrdTable& table,
   }
   auto at = [&](const std::vector<double>& f, int i, int j, int m,
                 int h) -> double {
-    // 文件字节是 Fortran 列优先（见 make_bgrddata.py 的 fortran_order，
-    // 与 SEE 先例同）：lon 最快，依次 lat、nmonth、time。
-    // 即 Fortran (lon,lat,nmonth,time) 的线性 memcpy，无转置。
+    // File bytes are Fortran column-major (see fortran_order in make_bgrddata.py, same as SEE):
+    // lon fastest, followed by lat, nmonth, time.
+    // i.e., linear memcpy of Fortran (lon,lat,nmonth,time) without transpose.
     return f[(((static_cast<std::size_t>(h) * static_cast<std::size_t>(kNmonth) +
                static_cast<std::size_t>(m)) *
                   static_cast<std::size_t>(nlat) +
@@ -116,8 +116,8 @@ std::expected<BgrdField, std::string> InterpBgrddata(const BgrdTable& table,
   auto lerp = [&](double d1, double d2, double dif, double at_t) {
     return (d2 - d1) * (at_t / dif) + d1;
   };
-  // 月份：第一个 iday <= ndmon 的就是下个月（Fortran 1-based i）。
-  // 0-based 月份（Fortran：mon_nxt==13→1，mon_cur==0→12）。
+  // Month: the first with iday <= ndmon is the next month (Fortran 1-based i).
+  // 0-based months (Fortran: mon_nxt==13 -> 1, mon_cur==0 -> 12).
   int fw = 1;
   for (; fw <= 13; ++fw) {
     if (iday <= kMidMonthDay[fw - 1]) break;
@@ -126,11 +126,11 @@ std::expected<BgrdField, std::string> InterpBgrddata(const BgrdTable& table,
   const int cur0 = (fw == 1) ? 11 : fw - 2;
   const int hr0 = hour;
   const int hr1 = (hour + 1) % 24;
-  // 当月/下月分别先按小时插值（isecs/=0 才做；整点直接用整点场）。
+  // Interpolate current/next month along hour first (only when isecs/=0; on exact hour use the hourly field directly).
   const double secint =
       static_cast<double>(minute * 60 + second);
   const bool do_hour = (hour * 3600 + minute * 60 + second) != 0;
-  // 逐格点：先小时方向（两月各自），再月份方向。
+  // Per grid point: first along hour (for both months separately), then along month.
   const std::size_t npoint =
       static_cast<std::size_t>(nlonp4) * static_cast<std::size_t>(nlat);
   BgrdField out;
@@ -177,7 +177,7 @@ std::expected<BgrdField, std::string> InterpBgrddata(const BgrdTable& table,
                                        at(table.v, i, j, nxt0, hr1), 3600.0,
                                        secint)
                                 : at(table.v, i, j, nxt0, hr0);
-      // 月方向：nointp 1/2 直接取当月/下月，否则线性插值（含 12 月回绕）。
+      // Month direction: nointp 1/2 takes current/next month directly; otherwise linearly interpolate (including Dec wraparound).
       double zv, tv, uv, vv;
       if (iday == kMidMonthDay[cur0]) {
         zv = zc;
@@ -213,8 +213,8 @@ std::expected<BgrdField, std::string> InterpBgrddata(const BgrdTable& table,
       out.v[o] = vv;
     }
   }
-  // 经度周期列（与 mp_periodic_f2d 一致，0-based）：
-  // [0,1] <- [nlon, nlon+1]；[nlon+2, nlon+3] <- [2,3]。
+  // Longitude periodic columns (matching mp_periodic_f2d, 0-based):
+  // [0,1] <- [nlon, nlon+1]; [nlon+2, nlon+3] <- [2,3].
   for (int j = 0; j < nlat; ++j) {
     out.z[idx(0, j)] = out.z[idx(nlon, j)];
     out.z[idx(1, j)] = out.z[idx(nlon + 1, j)];

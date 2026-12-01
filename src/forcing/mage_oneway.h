@@ -8,11 +8,12 @@
 
 namespace tiegcm {
 
-// ca_receive 在读完 MIX 网格之后用的那份经纬（弧度）。
-// lon/lat 是 Fortran (nlon, nlat)，下标 (lat-1)*nlon+(lon-1)。
-// 电位、能量、通量是 Fortran (nlat, nlon)，下标 (lon-1)*nlat+(lat-1)。
-// 电位已经是伏特（文件里的 kV 在读入时乘 1e3）。
-// 第一圈纬度的经度要已经抄成第二圈（ca_init 的 mixlon(:,1)=mixlon(:,2)）。
+// Coordinates (radians) used by ca_receive after reading the MIX grid.
+// lon/lat have Fortran shape (nlon, nlat), indexed as (lat-1)*nlon+(lon-1).
+// pot, eng, and flux have Fortran shape (nlat, nlon), indexed as (lon-1)*nlat+(lat-1).
+// Potential is already in volts (kV values in the file are multiplied by 1e3 on read).
+// Longitude on the first latitude ring must already be copied from the second ring
+// (mixlon(:,1)=mixlon(:,2) in ca_init).
 struct MixGrid {
   int nlon = 0;
   int nlat = 0;
@@ -26,10 +27,10 @@ struct MixGrid {
   std::vector<double> flux_s;
 };
 
-// geng/gflx/gpot 是 (nlonp4 × nlat)，[(j-1)*nlonp4+(i-1)]。
-// 能量已乘 0.5，geng/gflx 已做 process_import 的周期列。
-// gpot 的周期列在 Fortran 里被注释掉，晕区保持 0。
-// gpotm 是 (nlonp4 × (nlat+2))，纬度下标 0..nlat+1，只有 1..nlat 被写入。
+// geng/gflx/gpot have shape (nlonp4 x nlat), indexed as [(j-1)*nlonp4+(i-1)].
+// Energy is multiplied by 0.5; geng/gflx include periodic columns from process_import.
+// Periodic columns for gpot are commented out in Fortran, so its halos stay 0.
+// gpotm has shape (nlonp4 x (nlat+2)), latitude index 0..nlat+1, with only 1..nlat written.
 struct OneWayFields {
   std::vector<double> geng;
   std::vector<double> gflx;
@@ -37,15 +38,16 @@ struct OneWayFields {
   std::vector<double> gpotm;
 };
 
-// 地理经纬（度，长度 nlon、nlat）转到 SM 后，按 tgcm_search + mix 双线性
-// 插到 ting_*，再散到 geng/gflx/gpot/gpotm。时间是 RECALC 的世界时。
+// Convert geographic lon/lat (degrees, lengths nlon and nlat) to SM, bilinearly
+// interpolate to ting_* via tgcm_search + mix, then scatter into geng/gflx/gpot/gpotm.
+// Time is UT for RECALC.
 [[nodiscard]] std::expected<OneWayFields, std::string> PlaceOneWay(
     const MixGrid& mix, std::span<const double> glon_deg,
     std::span<const double> glat_deg, int year, int iday, int hour, int minute,
     int second);
 
-// getapex.F 里由准偶极反变换得到的地理经纬（度）算出 geo2mag 的 ig/jg/wt。
-// 角度按下标 (j-1)*nmlonp1+(i-1)，i 为磁经、j 为磁纬。
+// Compute geo2mag ig/jg/wt from inverse quasi-dipole geographic lon/lat (degrees) in getapex.F.
+// Angles are indexed as (j-1)*nmlonp1+(i-1), with i magnetic longitude and j magnetic latitude.
 struct Geo2MagWeights {
   std::vector<int> ig;
   std::vector<int> jg;
@@ -56,20 +58,21 @@ struct Geo2MagWeights {
     int nlon, int nlat, int nmlon, int nmlat, std::span<const double> gdlat_deg,
     std::span<const double> gdlon_deg);
 
-// mage_pot2mag：gpotm 按上面的权重插到 phihm，再把末列抄成第一列。
-// phihm 下标 (j-1)*nmlonp1+(i-1)。
+// mage_pot2mag: interpolate gpotm onto phihm using the weights above, then copy the
+// last column to the first column. phihm is indexed as (j-1)*nmlonp1+(i-1).
 [[nodiscard]] std::expected<std::vector<double>, std::string> Pot2Mag(
     int nlon, int nlat, int nmlon, int nmlat, std::span<const double> gpotm,
     const Geo2MagWeights& weights);
 
-// 根组变量 X/Y（文件维序 lon、lat，各比 MIX 网格多 1）做成 MixGrid 的经纬。
-// 电位三场留空，由调用方填。
+// Build MixGrid coordinates from root-group X/Y variables (file dimensions lon, lat,
+// each 1 larger than the MIX grid). Potential/energy/flux arrays are left empty for the caller to fill.
 [[nodiscard]] std::expected<MixGrid, std::string> MixGridFromXY(
     std::span<const double> x, int x_nlon, int x_nlat,
     std::span<const double> y, int y_nlon, int y_nlat);
 
-// 一个 MIX 文件里的步号和 MJD。group 名是 Step#<step_number[k]>。
-// 第 1140 号在扫描时跳过；MJD 序列的第 1140 槽抄上一槽，与 StepInfo/StepMJDs 相同。
+// Step numbers and MJDs in a MIX file. Group names are Step#<step_number[k]>.
+// Entry 1140 is skipped during scanning; slot 1140 in the MJD sequence copies the
+// previous slot, matching StepInfo/StepMJDs.
 struct OneWayFile {
   std::string path;
   MixGrid grid;
@@ -81,8 +84,9 @@ struct OneWayFile {
 [[nodiscard]] std::expected<OneWayFile, std::string> OpenOneWayFile(
     const std::string& path);
 
-// 按 ca_receive 的日积日比较选出一步，读电位/能量/通量（电位 ×1e3），再 PlaceOneWay。
-// iday 是年积日，secs 是当天秒。比较时不用年，与 Fortran 相同。
+// Select a step by comparing day-of-year and seconds as in ca_receive, read
+// potential/energy/flux (potential * 1e3), and call PlaceOneWay.
+// iday is day of year, secs is seconds of day; year is ignored in the comparison as in Fortran.
 [[nodiscard]] std::expected<OneWayFields, std::string> SampleOneWay(
     const OneWayFile& file, std::span<const double> glon_deg,
     std::span<const double> glat_deg, int year, int iday, double secs);

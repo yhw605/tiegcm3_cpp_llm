@@ -9,21 +9,21 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kRtd = 180.0 / kPi;
 
-// lamdas.F 局部常数。
+// Local constants from lamdas.F.
 constexpr double kQe = 1.602e-19;
 constexpr double kMe = kQe / 1.7588028e7 / 10.0;
 constexpr double kMp = kQe / 9.6489e3 / 10.0;
 constexpr double kAvo = 6.023e23;
 constexpr double kBoltz = 1.38e-16;
 
-// 摩尔质量 (g/mol) 与其倒数。
+// Molar masses (g/mol) and their reciprocals.
 constexpr double kRmassO2 = 32.0, kRmassO1 = 16.0, kRmassHe = 4.0,
                  kRmassN2 = 28.0, kRmassNo = 30.0, kRmassN4s = 14.0;
 constexpr double kRinvO2 = 1.0 / kRmassO2, kRinvO1 = 1.0 / kRmassO1,
                  kRinvHe = 1.0 / kRmassHe, kRinvN2 = 1.0 / kRmassN2,
                  kRinvNo = 1.0 / kRmassNo, kRinvN4s = 1.0 / kRmassN4s;
 
-// 非共振离子-中性动量转移碰撞频率系数 [cm^3/s]。
+// Non-resonant ion-neutral momentum-transfer collision frequency coefficients [cm^3/s].
 constexpr double kNuOpO2 = 6.64e-10, kNuNpO2 = 7.25e-10, kNuN2pO2 = 4.49e-10,
                  kNuNopO2 = 4.27e-10, kNuO2pO = 2.31e-10, kNuNpO = 4.42e-10,
                  kNuN2pO = 2.58e-10, kNuNopO = 2.44e-10, kNuO2pHe = 0.70e-10,
@@ -44,7 +44,7 @@ ConductivityResult LamdasColumn(const ConductivityInput& in) {
     v->assign(nf, 0.0);
   if (nlev < 3 || nlon < 1) return r;
 
-  // 每列的回旋频率与旋转因子。
+  // Gyrofrequencies and rotation factors per column.
   std::vector<double> om_op(nlon), om_o2p(nlon), om_np(nlon), om_n2p(nlon),
       om_nop(nlon), om_e(nlon), rot_xx(nlon), rot_yy(nlon), rot_xy(nlon),
       sindip(nlon), cosdip(nlon);
@@ -67,7 +67,7 @@ ConductivityResult LamdasColumn(const ConductivityInput& in) {
     rot_xy[i] = cosdip[i] * cosdip[i] * snd * csd;
   }
 
-  // 半层工作数组。
+  // Half-level work arrays.
   const int nh = nlev - 1;
   const std::size_t nhn = static_cast<std::size_t>(nh) * nlon;
   std::vector<double> sig_ped(nhn), sig_hall(nhn), lam1t(nhn), lam2t(nhn),
@@ -112,7 +112,7 @@ ConductivityResult LamdasColumn(const ConductivityInput& in) {
                    8.90e-11 * o1_cm3 * sqrt_te * (1.0 + 5.70e-4 * te) +
                    4.60e-10 * he_cm3 * sqrt_te +
                    2.33e-11 * n2_cm3 * te * (1.0 - 1.21e-4 * te);
-      nue *= 4.0;  // Richmond：有效电子碰撞频率乘 4
+      nue *= 4.0;  // Richmond: multiply effective electron collision frequency by 4
       nu_e[h] = nue;
 
       const double op = in.op[c], o2p = in.o2p[c], nplus = in.nplus[c],
@@ -155,7 +155,7 @@ ConductivityResult LamdasColumn(const ConductivityInput& in) {
     }
   }
 
-  // lamda1/2 从半层插值到全层。
+  // Interpolate lamda1/2 from half levels to full levels.
   for (int i = 0; i < nlon; ++i) {
     auto H = [&](int k) { return static_cast<std::size_t>(k) * nlon + i; };
     auto F = [&](int k) { return static_cast<std::size_t>(k) * nlon + i; };
@@ -172,7 +172,7 @@ ConductivityResult LamdasColumn(const ConductivityInput& in) {
     r.lamda2[F(nlev - 1)] = std::sqrt(lam2t[H(nh - 1)] * lam2t[H(nh - 1)] *
                                       lam2t[H(nh - 1)] / lam2t[H(nh - 2)]);
 
-    // 旋转到地理方向（全层）。
+    // Rotate into geographic coordinates (full levels).
     for (int k = 0; k < nlev; ++k) {
       const std::size_t f = F(k);
       r.lxx[f] = r.lamda1[f] * rot_xx[i];
@@ -182,7 +182,7 @@ ConductivityResult LamdasColumn(const ConductivityInput& in) {
     }
   }
 
-  // 电集流湍流加热 Q1/Q2（半层）。
+  // Electrojet turbulent heating Q1/Q2 (half levels).
   for (int i = 0; i < nlon; ++i) {
     const double b = in.bmod2[i];
     const bool highlat = std::fabs(in.rlatm[i]) * kRtd > 50.0;

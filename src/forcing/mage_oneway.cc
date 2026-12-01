@@ -84,7 +84,8 @@ std::expected<Cell, std::string> Search(const MixGrid& mix, double lon,
   return Cell{j, i};
 }
 
-// matinv4。a/b 都是行优先，a[row][col] 对应 Fortran A(row+1, col+1)。
+// matinv4. Both a and b are row-major; a[row][col] corresponds to Fortran
+// A(row+1, col+1).
 void Invert4(const double a[4][4], double b[4][4]) {
   const double detinv =
       1.0 / (a[0][0] * (a[1][1] * (a[2][2] * a[3][3] - a[2][3] * a[3][2]) +
@@ -149,7 +150,8 @@ void Invert4(const double a[4][4], double b[4][4]) {
                       a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]));
 }
 
-// mix_interpolant(j,i,:,:) = Ainv，下标 (lat-1)*nlon+(lon-1)，16 个数行优先。
+// mix_interpolant(j,i,:,:) = Ainv, indexed (lat-1)*nlon+(lon-1), 16 entries
+// row-major.
 std::vector<double> BuildInterpolant(const MixGrid& mix) {
   const double pi = Pi();
   std::vector<double> out(static_cast<std::size_t>(mix.nlon) * mix.nlat * 16,
@@ -376,8 +378,9 @@ std::expected<OneWayFields, std::string> PlaceOneWay(
   std::vector<double> ting_pot(static_cast<std::size_t>(nlonp1) * nlat, 0.0);
   std::vector<double> ting_eng(ting_pot.size(), 0.0);
   std::vector<double> ting_flux(ting_pot.size(), 0.0);
-  // ting 先按 (nlat, nlon) 填前 nlon 列，存成 (lon-1)*nlat+(lat-1)。
-  // 周期列 nlonp1 在两个半球之后再抄。这里用 nlon 宽的临时量，再扩。
+  // ting fills the first nlon columns as (nlat, nlon), stored at
+  // (lon-1)*nlat+(lat-1). Periodic column nlonp1 is copied after both
+  // hemispheres. Use nlon-wide temporaries here and expand afterward.
   std::vector<double> pot(static_cast<std::size_t>(nlon) * nlat, 0.0);
   std::vector<double> eng(pot.size(), 0.0);
   std::vector<double> flux(pot.size(), 0.0);

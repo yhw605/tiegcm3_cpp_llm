@@ -28,9 +28,10 @@ namespace tiegcm {
 static_assert(SeeTable::kBins == SolarSpectrum::kBins,
               "SEE 波段数必须等于 qrj.F 的 lmax=37");
 
-// PrepareNeutralTemperature 的分段计时（TIEGCM_PHASE_TIMING=1）。这一坨在 np16
-// 的 [dyn] 里叫 prep，占整步的三分之一，但它是七个逐纬度内核加三次晕区交换，
-// 不分段就看不出该动哪一个。
+// Phase timing for PrepareNeutralTemperature (TIEGCM_PHASE_TIMING=1). In np16
+// [dyn] this block is reported as `prep`, taking ~1/3 of a step, and consists
+// of seven per-latitude kernels plus three halo exchanges; breaking it into
+// sub-phases shows which part to optimize.
 PhaseProbe g_prep_neutral_probe("neutral",
                                 {"halo1", "addiag", "halo2", "swdot", "chapman",
                                  "chemrates", "solar", "qinite", "cpktkm",
@@ -70,8 +71,9 @@ std::expected<void, std::string> PrepareNeutralTemperature(
     }
   }
   g_prep_neutral_probe.Mark(1);
-  // 上一次 FillHalos 已经填过全部场。AddDiagnostics 只改了内部的这八个
-  //（再加上不在这张表上的 n2，它在下面单独交换），所以这里只刷新它们的晕区。
+  // The previous FillHalos already populated all fields. AddDiagnostics only
+  // modifies these eight (plus n2, which is not in this list and exchanged
+  // separately below), so refresh only their halos here.
   if (auto halo =
           FillHalos(grid, domain, ntask_lon, ntask_lat, state,
                     {&state->vc, &state->mbar, &state->xnmbar, &state->barm,
@@ -81,8 +83,10 @@ std::expected<void, std::string> PrepareNeutralTemperature(
   }
   g_prep_neutral_probe.Mark(2);
 
-  // 把不依赖 swdot/solar 的 n2 晕区与 hdif1/hdif2 提前到负载均衡区执行，
-  // 避开昼夜 solar 负载差引起的 3 次晕区互等；hdif3 依赖 cpktkm，留在循环后。
+  // Hoist the n2 halo and hdif1/hdif2 (which do not depend on swdot/solar)
+  // before the load-imbalanced region to avoid 3 halo synchronization barriers
+  // caused by day/night solar load differences; hdif3 depends on cpktkm and
+  // stays after the loop.
   ExchangePoleAndHalo3d(grid, domain, ntask_lon, ntask_lat, {&state->n2});
   g_prep_neutral_probe.Mark(11);
   DiffusionCoefficients(constants, *state, time_level, lev0, lev1, lon0, lon1,
@@ -179,8 +183,9 @@ std::expected<TemperatureStep, std::string> AdvanceNeutralTemperature(
       !prep) {
     return std::unexpected(prep.error());
   }
-  // dt 的 filter_tn 与 swdot 的 filter_w 用同一套整圈经度收集，这里重新装配一次
-  // 回调（MakeGlobalRingFilter 只是捕获引用，代价可忽略）。
+  // filter_tn in dt and filter_w in swdot share the same full-circle longitude
+  // gather; rebind the callback here (MakeGlobalRingFilter only captures
+  // references at negligible cost).
   const GlobalRingFilter ring_filter =
       MakeGlobalRingFilter(constants, grid, domain, ntask_lon);
   TemperatureStep step;

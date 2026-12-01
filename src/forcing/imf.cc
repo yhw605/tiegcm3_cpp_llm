@@ -56,7 +56,7 @@ double ModelYearFraction(int year, int day, int ut_sec) {
   return year + (static_cast<double>(day - 1) + ut_hr / 24.0) / length;
 }
 
-// util.F real_bsearch。返回 1-based 下标；范围外返回 -1。
+// real_bsearch from util.F. Returns 1-based index, or -1 if out of range.
 int RealBsearch(const std::vector<double>& values, double key) {
   const int last = static_cast<int>(values.size());
   if (last < 1 || key < values.front() || key > values.back()) return -1;

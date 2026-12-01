@@ -72,8 +72,8 @@ TEST(RemixHandshake, PeerFeedsImportAndReceivesConductance) {
     ASSERT_NE(link->remix, MPI_COMM_NULL);
     int cpl_rank = 0;
     MPI_Comm_rank(link->remix, &cpl_rank);
-    // 耦合通信器里的另一个根才是 TIEGCM。写成固定的 0 时，自己若排在
-    // 0 号就会向自己收，发送一直等下去。
+    // The other root in the coupling communicator is TIEGCM. Hardcoding 0 causes
+    // a deadlock (receiving from self) if this rank happens to be 0.
     const int tiegcm = 1 - cpl_rank;
     int tag = tiegcm::kRemixTag;
     EXPECT_EQ(RecvInt(link->remix, tiegcm, ++tag), kNlat + 2);
@@ -92,7 +92,7 @@ TEST(RemixHandshake, PeerFeedsImportAndReceivesConductance) {
     EXPECT_DOUBLE_EQ(mlon.back(), 180.0);
 
     std::vector<double> gvar((kNlat + 2) * (kNlon + 1) * 2, 0.0);
-    // v=1, i=1, j=2：纬度最快。
+    // v=1, i=1, j=2: latitude varies fastest.
     gvar[1] = 4.0;
     std::vector<double> avar(kNmlat * (kNmlon + 1) * 2, 0.0);
     avar[0] = 1.5;
@@ -107,7 +107,7 @@ TEST(RemixHandshake, PeerFeedsImportAndReceivesConductance) {
         EXPECT_DOUBLE_EQ(value, 0.2);
       }
     }
-    // v=2, i=1, j=1。
+    // v=2, i=1, j=1.
     EXPECT_DOUBLE_EQ(back[static_cast<std::size_t>(kNmlon + 1) * kNmlat], 3.0);
   } else {
     tiegcm::SetModelComm(model->comm);
@@ -132,7 +132,7 @@ TEST(RemixHandshake, PeerFeedsImportAndReceivesConductance) {
                              exchanged->avar, gmlat);
       EXPECT_TRUE(imported.has_value()) << imported.error();
       if (imported) {
-        // geng(i=3, j=1)，nlonp4 = 8。能量 4 × 0.5。
+        // geng(i=3, j=1), nlonp4 = 8. Energy 4 * 0.5.
         EXPECT_DOUBLE_EQ(imported->geng[2], 2.0);
         EXPECT_DOUBLE_EQ(imported->apotm[0], 1500.0);
       }

@@ -7,26 +7,29 @@
 
 namespace tiegcm {
 
-// hdif.F 的三步。Fortran 在 hdif1 之后交换 fkmh（hdif.F:101-102），在 hdif2
-// 之后交换六个 kld*（hdif_bndlatlons，hdif.F:294-330），两处都由调用方做，
-// 内核不碰 MPI。三步之间的交换不可省：hdif2 读 fkmh 到 lat1+2、hdif3 读 kld*
-// 到 lon0-2 与 lon1+2，都在本任务算不出来的晕区上。
+// Three steps from hdif.F. Fortran exchanges fkmh after hdif1 (hdif.F:101-102)
+// and exchanges the six kld* arrays after hdif2 (hdif_bndlatlons,
+// hdif.F:294-330); both are handled by the caller so the kernels never touch MPI.
+// The exchanges between the three steps cannot be omitted: hdif2 reads fkmh
+// up to lat1+2 and hdif3 reads kld* out to lon0-2 and lon1+2, which lie in
+// halo cells that the local task cannot compute.
 //
-// 单进程时两个交换都是空操作（见 ExchangeHalo3d），所以这三步与 Fortran 的
-// 单进程退化路径逐位一致。
+// In single-process runs both exchanges are no-ops (see ExchangeHalo3d), so
+// these three steps are bit-identical to Fortran's single-process fallback path.
 
-// hdif1：由中性风与 mbar/tn_nm 求 fnrh 与 fkmh。
+// hdif1: compute fnrh and fkmh from neutral winds and mbar/tn_nm.
 void DiffusionCoefficients(const DerivedConstants& constants,
                            const State& state, int time_level, int lev0,
                            int lev1, int lon0, int lon1, int lat0, int lat1,
                            ThermalWorkspace* work);
 
-// hdif2：由 fkmh/fnrh 和风、温度、成分的晕区值求六个水平扩散系数 kld*。
+// hdif2: compute the six horizontal diffusion coefficients kld* from fkmh/fnrh
+// and halo values of wind, temperature, and composition.
 void DiffusionTerms(const DerivedConstants& constants, const State& state,
                     int time_level, int lev0, int lev1, int lon0, int lon1,
                     int lat0, int lat1, ThermalWorkspace* work);
 
-// hdif3：由 kld* 与 fnrh、cp 求通量 hd*。
+// hdif3: compute diffusion fluxes hd* from kld*, fnrh, and cp.
 void DiffusionFluxes(const DerivedConstants& constants, int lev0, int lev1,
                      int lon0, int lon1, int lat0, int lat1,
                      ThermalWorkspace* work);

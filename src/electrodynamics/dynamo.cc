@@ -12,15 +12,17 @@
 
 namespace tiegcm {
 
-// RunPdynamo 的分段计时（TIEGCM_PHASE_TIMING=1）。sparse 那一格是整域一次
-// 7760 阶的直接解，在各 rank 上重复；pthreed 已按磁纬分发。
+// Phase timing for RunPdynamo (TIEGCM_PHASE_TIMING=1). The `sparse` bucket is
+// a single full-domain 7760x7760 direct solve, duplicated on every rank;
+// `pthreed` is distributed across magnetic latitude.
 PhaseProbe g_solve_probe("solve", {"integrals", "rhs", "assemble", "system",
                                    "sparse", "blend", "pthreed"});
 
 namespace {
 
-// 装配输出带周期列（nmlon0=nmlon+1）。求解器按周期 nmlon 回绕，丢掉最后一列。
-// 北极 Dirichlet 取 phihm 的北极行（不含周期点）。
+// Assemble output with the periodic column (nmlon0=nmlon+1). The solver wraps
+// periodically over nmlon and drops the last column. The north-pole Dirichlet
+// condition takes the north-pole row of phihm (excluding the periodic point).
 std::expected<PotentialSystem, std::string> SystemFromCoefficients(
     const DynamoCoeffOutput& coef, const std::vector<double>& phihm) {
   const int nmlon0 = coef.nmlon0;
@@ -58,8 +60,8 @@ std::expected<PotentialSystem, std::string> SystemFromCoefficients(
   return sys;
 }
 
-// phi_full 没有周期列。补上第 nmlon+1 列 = 第 1 列，供 highlat_poten /
-// pthreed。
+// phi_full lacks the periodic column. Append column nmlon+1 = column 1 for
+// highlat_poten / pthreed.
 std::vector<double> ExpandPhiFull(const std::vector<double>& phi_full,
                                   int nmlat, int nmlon) {
   const int nmlonp1 = nmlon + 1;
@@ -115,8 +117,10 @@ std::expected<std::vector<double>, std::string> BlendHighLatPotential(
   return phim2d;
 }
 
-// 磁纬窗口里的三维场拼回整域。带是全局行的一段前缀；带外赤道行附在末尾，
-// 那一行的主人自己的带里已经有它，这里不重复发送。
+// Reassemble 3D fields from magnetic-latitude windows into the full domain. A
+// band is a contiguous slice of global rows; the equatorial row outside the
+// band is appended at the end, and its owner already has it in its own band so
+// it is not sent twice.
 std::vector<double> FullWindow3d(const MagWindow& window, int nmlonp1,
                                  int nmlat, int nmlev,
                                  const std::vector<double>& local) {

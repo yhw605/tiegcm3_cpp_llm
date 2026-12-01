@@ -9,14 +9,15 @@
 
 namespace tiegcm {
 
-// 分段计时的公共量尺。口径与 dynamics_step 的 [dyn] 一致：只有
-// TIEGCM_PHASE_TIMING=1 才读时钟，进程退出时每个进程打一行「每次调用的均值」
-// （一物理步 = 一次调用）。关掉时每个段边界只剩一次可预测的分支，热路径不读
-// clock、不写 stderr。
+// Shared harness for phased timing. Convention matches dynamics_step's [dyn]:
+// clocks are only read when TIEGCM_PHASE_TIMING=1, and on exit each rank prints
+// one line of per-call means (one physical step = one call). When disabled, each
+// phase boundary is just a predictable branch; hot paths neither read clocks nor write stderr.
 //
-// 用法：在函数所在地放一个文件作用域的静态实例，段边界调 Restart/Mark，整段
-// 结束调 Finish。槽位用 names 的下标，写错下标会在构造之后的第一次 Mark 就
-// 越界，所以名字表要和维护者一起改。
+// Usage: place a file-scope static instance in the function's translation unit,
+// call Restart/Mark at phase boundaries, and Finish at the end of the full block.
+// Slots index into names; a wrong index goes out of bounds on the first Mark after
+// construction, so keep the names table updated alongside callers.
 class PhaseProbe {
  public:
   PhaseProbe(const char* label, std::initializer_list<const char*> names)
@@ -39,14 +40,14 @@ class PhaseProbe {
     std::fprintf(stderr, " (n=%d)\n", calls_);
   }
 
-  // 重新开始计时（一段的起点）。
+  // Restart timing (start of a block).
   void Restart() {
     if (on_) {
       mark_ = std::chrono::steady_clock::now();
     }
   }
 
-  // 结束 slot 这一段，并把锚点推到此刻。
+  // End the phase for slot and advance the anchor to now.
   void Mark(const int slot) {
     if (!on_) {
       return;
@@ -57,7 +58,7 @@ class PhaseProbe {
     mark_ = now;
   }
 
-  // 一次调用结束；打印的是 acc/calls，所以只在完整的一段外面调一次。
+  // End of one call; prints acc/calls, so call once outside the complete block.
   void Finish() {
     if (on_) {
       ++calls_;

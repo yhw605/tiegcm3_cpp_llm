@@ -193,9 +193,11 @@ std::expected<void, std::string> WritePrimaryFrame(
         }
       }
     } else {
-      // 追加：文件必须已经由某一次 new_series 的调用定义好。帧号向文件本身要——
-      // 写出方不持有任何跨调用的计数，这样「同一份文件被两个序列各自追加」这种事
-      // 会以「变量名不在文件里」的形式当场报错，而不是安静地覆盖别人的帧。
+      // Append: the file must already have been defined by a prior new_series
+      // call. Frame index is queried from the file itself -- the writer holds
+      // no cross-call counter, so appending to the same file from two distinct
+      // series will fail immediately on missing variable names rather than
+      // silently overwriting another series' frames.
       if (nc_open(path.c_str(), NC_WRITE, &ncid) != NC_NOERR) {
         error = "无法打开 " + path.string() + " 追加帧";
       } else {
@@ -287,7 +289,8 @@ std::expected<void, std::string> WritePrimaryFrame(
   }
 
   const std::string exchanged =
-      // 主历史 LBC 恒 double（Fortran def_lbc 主历史分支）；传 8 走 double 管线。
+      // Primary history LBC is always double (Fortran def_lbc primary branch);
+      // pass 8 to use the double pipeline.
       ExchangeLowerBoundaries(ncid, rank, size, ntask_lon, ntask_lat, grid,
                               domain, lower, lbc_ids, record, 8);
   if (error.empty()) {

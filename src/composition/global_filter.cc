@@ -9,10 +9,12 @@
 
 namespace tiegcm {
 
-// 整圈滤波的三段（收整圈 / 只在最左任务上滤 / 散回）。`[oplus] filter` 在 np16 是
-// 0.027 秒/步，而这四份经度任务里只有 `rank_lon == 0` 那一位在算——要判断「按纬度把
-// 滤波分给同纬带的四个经度任务」（20 号 §6.49 曾否掉，但那次是负载 24–43 的整轮单对
-// 样本，正好是 §6.76 说的判不动的量级）值不值得重做，先得知道这 0.027 是通信还是会合。
+// Three stages of global ring filtering (gather full ring / filter only on leftmost task / scatter back).
+// `[oplus] filter` takes 0.027 s/step at np16, and only `rank_lon == 0` among the four longitude tasks
+// computes. To decide whether distributing filtering by latitude across the four longitude tasks in the
+// same latitude band (rejected in doc 20 §6.49, though based on a single-pair sample at load 24-43,
+// right at the inconclusive magnitude noted in §6.76) is worth revisiting, we first need to know whether
+// this 0.027 s is communication or synchronization.
 PhaseProbe g_ring_probe("ring", {"gather", "filter", "scatter"});
 
 GlobalRingFilter MakeGlobalRingFilter(const DerivedConstants& constants,

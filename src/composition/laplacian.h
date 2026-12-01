@@ -14,9 +14,9 @@
 
 namespace tiegcm {
 
-// laplacian.F 根任务上的那一段。Apply 的输入输出都在系数网格上，经度最快。
-// 系数网格与模式网格不一致时，ApplyHeliumLaplacian 按 laplacian.F:71-79 与
-// 165-173 用 interp2d 转过去再转回来。
+// The root-task portion of laplacian.F. Apply's inputs and outputs are on the coefficient grid, lon-fastest.
+// When coefficient and model grids differ, ApplyHeliumLaplacian converts back and forth with interp2d
+// per laplacian.F:71-79 and 165-173.
 class SpectralLaplacian {
  public:
   [[nodiscard]] static std::expected<SpectralLaplacian, std::string> Create(
@@ -24,8 +24,8 @@ class SpectralLaplacian {
 
   void Apply(std::span<const double> arg, std::span<double> out) const;
 
-  // 模式网格与系数网格不同时，先 interp2d 到系数网格再变回来。相同则直接 Apply。
-  // model 与 out 都是模式内部经度 × 纬度，经度最快，长度 Nlon*Nlat。
+  // When model and coefficient grids differ, interp2d to coefficient grid first then back; if identical, Apply directly.
+  // model and out are both model interior lon x lat, lon-fastest, length Nlon*Nlat.
   void ApplyOnModel(const Grid& grid, std::span<const double> model,
                     std::span<double> out) const;
 
@@ -43,13 +43,13 @@ class SpectralLaplacian {
   int nlat_ = 0;
   int nlon_ = 0;
   int truncdeg_ = 8;
-  // FFTW 实数变换正反计划（每行 nlon 点，FFTW_ESTIMATE）。Create 一次、整个 run 复用；
-  // shared_ptr 只管 fftw_destroy_plan，拷贝它不会重复释放。
+  // FFTW real forward/inverse plans (nlon points per row, FFTW_ESTIMATE). Created once, reused for the whole run;
+  // shared_ptr only manages fftw_destroy_plan, so copying it will not double-free.
   std::shared_ptr<void> plans_;
 };
 
-// 把本任务的 flx_arg 收到 rank 0，做谱拉普拉斯，再散回。ntask=1 时没有通信。
-// 只读写各任务与内部经度 3..nlon+2 的交集；周期列保持调用方原来的值。
+// Gather this task's flx_arg to rank 0, apply spectral Laplacian, and scatter back. No comm when ntask=1.
+// Reads/writes only each task's intersection with interior longitudes 3..nlon+2; periodic columns keep caller's values.
 void ApplyHeliumLaplacian(const SpectralLaplacian& lap, const Grid& grid,
                           const Domain& domain, int ntask_lon, int ntask_lat,
                           const Surface& arg, Surface* out);

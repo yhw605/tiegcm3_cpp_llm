@@ -1,20 +1,24 @@
 include(GoogleTest)
 
-# 所有测试都用 Google Test，通过这个 helper 注册。
+# All tests use Google Test and are registered via this helper.
 #
-# 用法:
+# Usage:
 #   tiegcm_add_gtest(<target> <source>... LIBS <link-lib>...
 #                    [MAIN <custom-main-source>] [MPI_NP <n>] [LABELS <label>...])
-# - 默认链 GTest::gtest_main（无 MPI 的测试）。
-# - MPI 测试传 MAIN mpi_main.cc：InitGoogleTest 之后 MPI_Init，保证每个 rank
-#   都跑完整测试列表（集合通信不能只发生在部分 rank 上）。
-# - MPI_NP 额外登记一条用 mpirun 起 n 个进程的 ctest 入口。gtest_discover_tests
-#   只会以 np=1 直接起二进制，任何依赖真实多进程通信的测试都必须靠它才跑得起来
-#   （例如诊断晕区交换 ExchangeHalo3d：np=1 时四个守卫全不成立，整个调用是空操作）。
-# - 常量、参考数据定位与 NetCDF 工具集中在 test_data.{h,cc}；用到它们的
-#   target 把 test_data.cc 一起编进去。缺数据文件时测试用 GTEST_SKIP 跳过。
+# - Links GTest::gtest_main by default (for non-MPI tests).
+# - Pass MAIN mpi_main.cc for MPI tests: calls MPI_Init after InitGoogleTest so
+#   every rank runs the full test list (collective operations cannot occur on only
+#   a subset of ranks).
+# - MPI_NP registers an additional ctest entry that launches n processes via
+#   mpirun. gtest_discover_tests only launches the binary directly with np=1, so
+#   any test relying on real multi-process communication must use this entry
+#   (e.g., diagnostic halo exchange ExchangeHalo3d: at np=1 all four guards are
+#   false, making the whole call a no-op).
+# - Constants, reference data lookup, and NetCDF utilities live in test_data.{h,cc};
+#   targets using them compile test_data.cc alongside. Tests skip with GTEST_SKIP
+#   when data files are missing.
 #
-# 例:
+# Example:
 #   tiegcm_add_gtest(tiegcm_test_potential test_potential.cc
 #                    LIBS tiegcm::electrodynamics)
 function(tiegcm_add_gtest name)
@@ -38,19 +42,25 @@ function(tiegcm_add_gtest name)
   else()
     set(_tiegcm_test_workdir "${CMAKE_SOURCE_DIR}")
   endif()
-  # config.json 里的历史/源文件路径相对仓库根（与旧 check_* 的运行目录一致）。
-  # FIXTURES_SETUP/REQUIRED 保证 np=1 的那一批先跑完：有些用例在 np=1 下把全局
-  # 归约值写进 scratch 当参考，np>1 再读回来比，ctest -j 下没有这个次序就会读到
-  # 上一次的旧参考。副作用是 np=1 有失败时 np>1 直接跳过——串行基线都不对时，
-  # 并行对照没有意义。
-  # 注意 WORKING_DIRECTORY 是 gtest_discover_tests 自己的单值选项，不能塞进
-  # PROPERTIES，否则 cmake_parse_arguments 会把它从 PROPERTIES 里截走。
+  # History/source file paths in config.json are relative to the repo root
+  # (matching the working directory of legacy check_* runs).
+  # FIXTURES_SETUP/REQUIRED ensures the np=1 batch finishes first: some tests
+  # write global reduction values under np=1 into scratch as reference and read
+  # them back under np>1; without this ordering under ctest -j, stale references
+  # from a previous run would be read. A side effect is that when np=1 fails,
+  # np>1 is skipped—parallel comparison is meaningless if the serial baseline is
+  # already wrong.
+  # Note: WORKING_DIRECTORY is a single-value option of gtest_discover_tests and
+  # must not be placed inside PROPERTIES, or cmake_parse_arguments will strip it
+  # from PROPERTIES.
   #
-  # LABELS 把一条用例从默认那一轮分出去：日常 `ctest -LE slow`，要跑全的或者夜
-  # 间跑 `ctest -L slow`，两边是同一套二进制。现在带它的是与 Fortran 的单步对拍
-  # （要读几百 MB 的参考历史；-O2 下两条入口分别 7.3 与 12.1 秒，而整套墙钟 34.2 秒）。WP6 的
-  # 2880 步整日对拍走同一条路，用 `integration`——见 20 号文档 §7「整日测试必须
-  # 与默认套件隔离」。
+  # LABELS splits a test out of the default round: use `ctest -LE slow` for
+  # daily runs, or `ctest -L slow` for full/nightly runs on the same binaries.
+  # Currently tagged with this is the single-step comparison against Fortran
+  # (reads several hundred MB of reference history; under -O2 the two entries
+  # take 7.3 s and 12.1 s vs. 34.2 s wall clock for the full suite). WP6's
+  # 2880-step full-day comparison follows the same pattern with `integration`—see
+  # doc 20 §7 "Full-day tests must be isolated from the default suite".
   set(tiegcm_test_properties FIXTURES_SETUP ${name}_serial)
   if(ARG_LABELS)
     list(APPEND tiegcm_test_properties LABELS "${ARG_LABELS}")
@@ -66,8 +76,9 @@ function(tiegcm_add_gtest name)
       WORKING_DIRECTORY "${_tiegcm_test_workdir}"
       FIXTURES_REQUIRED ${name}_serial)
     if(ARG_LABELS)
-      # np>1 那条与它自己的串行用例是一套：把串行留在默认轮、把 mpirun 那条分
-      # 出去，选法就错了。两条必须一起走。
+      # The np>1 entry is paired with its own serial test: leaving the serial
+      # test in the default round while splitting out only mpirun would break
+      # selection. Both must stay together.
       set_property(TEST ${name}_np${ARG_MPI_NP} APPEND PROPERTY LABELS
         "${ARG_LABELS}")
     endif()
@@ -84,35 +95,38 @@ tiegcm_add_gtest(tiegcm_test_numerics test_numerics.cc LIBS tiegcm::numerics)
 tiegcm_add_gtest(tiegcm_test_wind test_wind.cc LIBS tiegcm::dynamics)
 tiegcm_add_gtest(tiegcm_test_ringfilter test_ringfilter.cc
   LIBS tiegcm::dynamics tiegcm::fortran_ringfilter)
-# divrg + swdot + filter_w。整圈环滤波是注入进来的，单进程下就是
-# RingFilterAllLatitudes 本身，所以这个测试不需要 MPI；并行一致性由
-# test_global_lons 与端到端的 np=1 vs np=16 对照覆盖。
+# divrg + swdot + filter_w. The full-ring filter is injected, which in single-rank
+# mode is RingFilterAllLatitudes itself, so this test does not require MPI;
+# parallel consistency is covered by test_global_lons and end-to-end np=1 vs
+# np=16 comparisons.
 tiegcm_add_gtest(tiegcm_test_swdot test_swdot.cc
   LIBS tiegcm::dynamics tiegcm::fortran_divrg)
 
-# 无外部数据依赖的电动力学/数值检查。
+# Electrodynamics/numerical checks with no external data dependencies.
 tiegcm_add_gtest(tiegcm_test_heelis test_heelis.cc LIBS tiegcm::electrodynamics)
 tiegcm_add_gtest(tiegcm_test_potential test_potential.cc
   LIBS tiegcm::electrodynamics)
 
-# IGRF 系数表：C++ 从官方文件重建的 gb/gv 与 apex.F90::cofrm 写死那张表的输出
-# 逐系数比对。换 IGRF 世代时的门禁（参考实现见 cpp/fortran/cofrm_ref.F90）。
+# IGRF coefficient table: compares gb/gv rebuilt by C++ from official files
+# coefficient-by-coefficient against the output of the hardcoded table in
+# apex.F90::cofrm. Gate for IGRF generation updates (reference in cpp/fortran/cofrm_ref.F90).
 tiegcm_add_gtest(tiegcm_test_igrf test_igrf.cc test_data.cc
   LIBS tiegcm::electrodynamics tiegcm::fortran_cofrm tiegcm::test_apexbackend)
 
-# 用共享测试层（一天算例网格 / 常量 / NetCDF 工具）的电动力学测试。
-# test_apex 只用其中的系数文件定位（仓库内 pin 的 IGRF 系数）。
-# ApexFortranBackend（bind(C) 过渡后端）只活在这里：生产库
-# tiegcm_electrodynamics 不含它、不链接 Fortran apex。用它的测试目标
-# 显式链这个库，生产二进制保持 Fortran-free。
+# Electrodynamics tests using the shared test layer (one-day case grid / constants / NetCDF utilities).
+# test_apex only uses its coefficient file lookup (repo-pinned IGRF coefficients).
+# ApexFortranBackend (bind(C) transitional backend) lives here only: the
+# production library tiegcm_electrodynamics excludes it and does not link Fortran
+# apex. Test targets that use it link this library explicitly, keeping production
+# binaries Fortran-free.
 add_library(tiegcm_test_apexbackend STATIC apex_fortran_backend.cc)
 add_library(tiegcm::test_apexbackend ALIAS tiegcm_test_apexbackend)
 target_link_libraries(tiegcm_test_apexbackend PUBLIC tiegcm::electrodynamics
   tiegcm::fortran_apex)
 target_compile_options(tiegcm_test_apexbackend PRIVATE -Wall -Wextra -Wpedantic)
 
-# WeimerFortranBackend 同模式：生产库不再链接 Fortran weimer，此测试后端
-# 只活在 test_weimer 里（§7 wei05sc 断链）。
+# Same pattern for WeimerFortranBackend: production library no longer links
+# Fortran weimer; this test backend lives only in test_weimer (§7 wei05sc unlink).
 # Mock HIDRA peer (live MPI coupling test only, never linked into production).
 add_executable(mock_hidra mock_hidra.cc)
 target_link_libraries(mock_hidra PRIVATE MPI::MPI_CXX)
@@ -133,55 +147,67 @@ tiegcm_add_gtest(tiegcm_test_maggeom test_maggeom.cc test_data.cc
   LIBS tiegcm::electrodynamics tiegcm::test_apexbackend)
 tiegcm_add_gtest(tiegcm_test_conductivity test_conductivity.cc test_data.cc
   LIBS tiegcm::electrodynamics tiegcm::test_apexbackend)
-# lamdas 的逐纬度接线（ComputeIonDrag）。只用一天算例的磁场与一个窄带 State，
-# 没有 MPI：lamdas 只循环 lon0:lon1、lat0:lat1，不碰晕区。
+# Per-latitude wiring of lamdas (ComputeIonDrag). Uses only the one-day magnetic
+# field and a narrow-band State without MPI: lamdas only loops lon0:lon1, lat0:lat1
+# and does not touch halos.
 tiegcm_add_gtest(tiegcm_test_ion_drag test_ion_drag.cc test_data.cc
   LIBS tiegcm::electrodynamics tiegcm::test_apexbackend ${TIEGCM_NETCDF})
-# qinite、elden 与 comp_n2d（WP3-3 / WP4-1）。合成气柱 + 解析闭式，不需要源历史
-# 也没有 MPI：这几个子程序都只循环 lon0:lon1、lat0:lat1，comp_n2d 只往
-# MinorSpeciesData 里写源汇，交换与求解都在 minor 那一侧。
+# qinite, elden, and comp_n2d (WP3-3 / WP4-1). Synthetic column + analytical
+# closed form, no source history or MPI needed: these subroutines only loop
+# lon0:lon1, lat0:lat1, and comp_n2d only writes sources/sinks into MinorSpeciesData;
+# communication and solving happen on the minor side.
 tiegcm_add_gtest(tiegcm_test_chemistry test_chemistry.cc test_data.cc
   LIBS tiegcm::composition ${TIEGCM_NETCDF})
-# aurora 的非 AMIE 分支。字面量钉 aurora_cons 与 aion；5° 网格上 |glat|<30°
-# 不加电离，qteaur 则每个纬度都写。要跟 heelis 的 theta0/phid 对一下，所以
-# 同时链 electrodynamics。
+# Non-AMIE branch of aurora. Pins aurora_cons and aion with literals; on the 5°
+# grid no ionization is added for |glat|<30°, while qteaur is written at every
+# latitude. Needs heelis theta0/phid checks, so also links electrodynamics.
 tiegcm_add_gtest(tiegcm_test_aurora test_aurora.cc
   LIBS tiegcm::composition tiegcm::electrodynamics)
-# oplus（WP3-4a）。粗网格解析位形 + 闭式期望：六个子程序各自的下标范围、两个边界
-# 条件的折叠关系、Shapiro 与 Δt 随子步数的改尺度、三对角解与系数的一致性。磁场的
-# 八个数按解析常数手填，所以这里不需要 apxparm/magdyn。它内部要换晕区与周期列
-# （dvb 的 mp_periodic_f2d、bdotu 的极区行），所以得走 MPI main；np=1 与 np=16 的
-# 一致性由 GlobalSumsMatchTheSerialRun 判，端到端那条仍在 test_temperature。
+# oplus (WP3-4a). Coarse-grid analytical configuration + closed-form expectations:
+# index bounds of each of the six subroutines, folding relations of the two BCs,
+# Shapiro and Δt rescaling with substep count, and tridiagonal solve/coefficient
+# consistency. The eight magnetic-field numbers are filled with analytical
+# constants, so apxparm/magdyn are unnecessary. Internally exchanges halos and
+# periodic columns (mp_periodic_f2d in dvb, polar row in bdotu), so it uses MPI
+# main; np=1 vs np=16 consistency is checked by GlobalSumsMatchTheSerialRun,
+# while end-to-end remains in test_temperature.
 tiegcm_add_gtest(tiegcm_test_oplus test_oplus.cc test_data.cc MAIN mpi_main.cc
   MPI_NP 16 LIBS MPI::MPI_CXX tiegcm::composition ${TIEGCM_NETCDF})
-# minor（WP4-1）。同一套粗网格解析位形，判的是四个驱动（prod、loss、lbc 的 C、
-# ubc）各自的落点、零驱动时恰好钳到 1e-12、解对产生的线性、时间平滑的权重，以及
-# 「物种读 itp、omega 读 itc、只写 itc 的内部列」这两条时间层/写入范围红线。它要
-# 换周期列与晕区，还要整圈经度的环滤波，所以也走 MPI main，np=1 与 np=16 都登记。
+# minor (WP4-1). Same coarse-grid analytical configuration, checking the target
+# slots of the four forcings (prod, loss, lbc C, ubc), exact clamping to 1e-12
+# under zero forcing, linearity of solution wrt production, time-smoothing weights,
+# and the two time-level/write-range invariants ("species reads itp, omega reads
+# itc, writes only interior columns of itc"). Exchanges periodic columns and halos
+# and runs full-ring longitude filtering, so it uses MPI main and registers both
+# np=1 and np=16.
 tiegcm_add_gtest(tiegcm_test_minor test_minor.cc test_data.cc MAIN mpi_main.cc
   MPI_NP 16 LIBS MPI::MPI_CXX tiegcm::composition ${TIEGCM_NETCDF})
-# comp（WP5-2）的 3×3 块三对角主成分求解器。判的是扫描本身（拿装配好的块系数拼
-# 稠密矩阵用 Eigen 另解一遍，偶/奇两种换槽次数都判）、氦「解了但步末被钳回
-# pshelb」、两处名义输入其实没被读（tn 的顶层、形参表里的 xnmbar）、写入范围与
-# 时间层（氦的整数组钳位是唯一例外）、非负下限用的是 1e-9 而不是 minor 的 1e-12、
-# 时间平滑的两个权重，以及 filter_o2o 的三次调用与 order 1。它要换周期列与晕区、
-# 还要整圈经度的环滤波，所以也走 MPI main，np=1 与 np=16 都登记。
+# comp (WP5-2) 3x3 block-tridiagonal major-species solver. Checks the sweep itself
+# (assembling the block coefficients into a dense matrix and re-solving with Eigen,
+# testing both even and odd slot-swap counts), He ("solved but clamped back to
+# pshelb at end of step"), two nominal inputs that are actually unread (top level
+# of tn, xnmbar in parameter list), write bounds and time levels (He's whole-array
+# clamping is the sole exception), non-negativity floor of 1e-9 instead of minor's
+# 1e-12, both time-smoothing weights, and three calls to filter_o2o with order 1.
+# Exchanges periodic columns and halos and runs full-ring longitude filtering, so
+# it uses MPI main and registers both np=1 and np=16.
 tiegcm_add_gtest(tiegcm_test_major test_major.cc test_data.cc MAIN mpi_main.cc
   MPI_NP 16 LIBS MPI::MPI_CXX Eigen3::Eigen tiegcm::composition
   ${TIEGCM_NETCDF})
 
-# WP3-3/WP3-4a 的成本计量：同一份源场上量「中性温度整步 / qinite / elden / oplus
-# 一整步」。故意不登记成 ctest 用例——计时随机器负载漂移，写成断言就会 flaky。手动
-# 跑（仓库根目录）：
+# WP3-3/WP3-4a cost breakdown: measures "full neutral temperature step / qinite /
+# elden / full oplus step" on the same source fields. Intentionally not registered
+# as a ctest case—timings drift with machine load and assertions would be flaky.
+# Manual run (from repo root):
 #   ./cpp/build/tests/tiegcm_bench_step runs/oneday/tiegcm_1day.json
-# oplus 那一段要 driver 的 SampleOplusMagnetic 与 mag_setup.h 的 magdyn 装配，所以
-# 这里连的是 driver 而不是只有 composition。
+# The oplus section requires SampleOplusMagnetic from driver and magdyn assembly
+# from mag_setup.h, so it links driver rather than composition alone.
 add_executable(tiegcm_bench_step bench_step.cc)
 target_link_libraries(tiegcm_bench_step PRIVATE MPI::MPI_CXX
                         tiegcm::driver tiegcm::composition tiegcm::io
                         tiegcm::test_apexbackend ${TIEGCM_NETCDF})
 target_compile_options(tiegcm_bench_step PRIVATE -Wall -Wextra -Wpedantic)
-# 发电机链的任意进程数基准（不进 ctest）：
+# Arbitrary-rank-count benchmark for the dynamo chain (not in ctest):
 #   mpirun -np 16 ./cpp/build-o2/tests/tiegcm_bench_dynamo runs/oneday/tiegcm_1day_dynamo24h.json
 add_executable(tiegcm_bench_dynamo bench_dynamo.cc)
 target_link_libraries(tiegcm_bench_dynamo PRIVATE MPI::MPI_CXX
@@ -226,30 +252,34 @@ tiegcm_add_gtest(tiegcm_test_driver test_driver.cc test_data.cc
   MAIN mpi_main.cc
   LIBS MPI::MPI_CXX tiegcm::driver)
 
-# 需要 config.json 与 runs/oneday 参考文件的对照测试。
+# Comparison tests requiring config.json and runs/oneday reference files.
 tiegcm_add_gtest(tiegcm_test_grid test_grid.cc test_data.cc
   LIBS tiegcm::core ${TIEGCM_NETCDF})
-# Input 的 physics 段。只用 ScratchDir 里的临时 JSON，不依赖参考数据是否齐备。
+# Physics section of Input. Uses only temporary JSON in ScratchDir; independent of reference data availability.
 tiegcm_add_gtest(tiegcm_test_input test_input.cc test_data.cc
   LIBS tiegcm::core ${TIEGCM_NETCDF})
-# 读源场。DisabledSwitchesSuppressTheirSourceVariables 断的是「整块」——晕区与
-# 另一个时间层也算，而晕区的归属只在 np=16 才不是平凡情形。
+# Reading source fields. DisabledSwitchesSuppressTheirSourceVariables zeroes out
+# the "entire block"—including halos and the other time level—and halo ownership
+# is only non-trivial at np=16.
 tiegcm_add_gtest(tiegcm_test_read test_read.cc test_data.cc MAIN mpi_main.cc
   MPI_NP 16 LIBS MPI::MPI_CXX tiegcm::io tiegcm::composition
   ${TIEGCM_NETCDF})
-# 写主历史。np=16 那一档是必需的：写出方的 gather（0 号秩收齐整圈、其余秩各发自己
-# 的条带）在 np=1 下只是「发给自己都不做」，多秩路径从未被跑过。
+# Writing primary history. The np=16 run is required: the writer's gather
+# (rank 0 collects the full ring while other ranks send their strips) is a no-op
+# self-send at np=1, leaving the multi-rank path unexercised.
 tiegcm_add_gtest(tiegcm_test_write test_write.cc test_data.cc MAIN mpi_main.cc
   MPI_NP 16 LIBS MPI::MPI_CXX tiegcm::io tiegcm::driver ${TIEGCM_NETCDF})
-# 写次历史：注册表、WN/TEC 两个现算诊断的列式重述、float32 与哨兵透传、
-# 「已知但没有生产者就不定义」。np16 那一档同样是必需的：二维量（TEC）的收包
-# 与带层量的收包是两条不同的分支，np=1 下两条都不执行。
+# Writing secondary history: registry, column-wise restatement of WN/TEC diagnostics,
+# float32 and sentinel pass-through, and "do not define if known but unproduced".
+# The np16 entry is likewise required: 2D (TEC) and layered packet gathering take
+# distinct branches, neither of which executes at np=1.
 tiegcm_add_gtest(tiegcm_test_secondary test_secondary.cc test_data.cc
   MAIN mpi_main.cc MPI_NP 16
   LIBS MPI::MPI_CXX tiegcm::core tiegcm::io ${TIEGCM_NETCDF})
-# 整日 2880 步对拍：一次完整运行，挂 integration，只在 -O2 目录里真跑（-O0 下
-# 几个小时，没有 __OPTIMIZE__ 时用例自身 SKIP）。np=1 的发现条目也 SKIP——固定
-# 16 进程与 Fortran 基准一致。运行：ctest --test-dir cpp/build-o2 -L integration
+# Full-day 2880-step comparison: a complete run tagged integration, actually run
+# only in -O2 builds (takes hours under -O0, and self-SKIPs without __OPTIMIZE__).
+# The np=1 discovery entry also SKIPs—fixed at 16 ranks to match the Fortran
+# baseline. Run: ctest --test-dir cpp/build-o2 -L integration
 tiegcm_add_gtest(tiegcm_test_day test_day.cc test_data.cc
   MAIN mpi_main.cc MPI_NP 16 LABELS integration
   LIBS MPI::MPI_CXX tiegcm::driver tiegcm::io ${TIEGCM_NETCDF}
@@ -259,21 +289,22 @@ tiegcm_add_gtest(tiegcm_test_temperature test_temperature.cc test_data.cc
   LIBS MPI::MPI_CXX tiegcm::driver tiegcm::io tiegcm::test_apexbackend
   ${TIEGCM_NETCDF})
 
-# 诊断晕区交换。np=1 只检验守卫是空操作，真正的搬运要到 np=16 才走到。
+# Diagnostic halo exchange. np=1 only verifies the guard is a no-op; actual data transfer only runs at np=16.
 tiegcm_add_gtest(tiegcm_test_diag_halo test_diag_halo.cc test_data.cc
   MAIN mpi_main.cc MPI_NP 16
   LIBS MPI::MPI_CXX tiegcm::parallel ${TIEGCM_NETCDF})
 
-# 整圈经度的收集与散回（ringfilter 的通信前提）。np=1 下两个函数都是空操作，
-# 搬运本身同样只在 np=16 才走到。
+# Gathering and scattering full longitude rings (communication prerequisite for ringfilter).
+# Both functions are no-ops at np=1; actual transfers are only exercised at np=16.
 tiegcm_add_gtest(tiegcm_test_global_lons test_global_lons.cc test_data.cc
   MAIN mpi_main.cc MPI_NP 16
   LIBS MPI::MPI_CXX tiegcm::parallel ${TIEGCM_NETCDF})
 
-# 与 Fortran 的单步对拍（E=0 降级配置）。需要 runs/oneday/ref1_sech_noE.nc，
-# 缺文件时用例自己 GTEST_SKIP。产出见 runs/oneday/run_1step_noE.sh。
-# 它要读几百 MB 的参考历史，是全套里最贵的一条，所以打上 slow：改内核时的内循环
-# 用 `ctest -LE slow`，交付前必须跑不带过滤的 `ctest`。
+# Single-step comparison against Fortran (degraded E=0 configuration). Requires
+# runs/oneday/ref1_sech_noE.nc; self-SKIPs if missing. Produced by runs/oneday/run_1step_noE.sh.
+# Reads several hundred MB of reference history and is the most expensive test in
+# the suite, hence tagged slow: use `ctest -LE slow` for inner-loop kernel work,
+# and run unfiltered `ctest` before delivery.
 tiegcm_add_gtest(tiegcm_test_fortran_reference test_fortran_reference.cc test_data.cc
   MAIN mpi_main.cc MPI_NP 16 LABELS slow
   LIBS MPI::MPI_CXX tiegcm::driver tiegcm::io tiegcm::forcing

@@ -35,8 +35,9 @@ int main(int argc, char** argv) {
   int world_rank = 0;
   MPI_Comm_rank(MPI_COMM_WORLD, &world_rank);
 
-  // 先配对 TIEGCM 侧 SplitModel 的那一步集合调用（所有 world 秩都要进）。
-  // mock 用自己的 app_id 切（得单人通信器，直接 free），不能进 57。
+  // Pair with the collective SplitModel call on the TIEGCM side (all world
+  // ranks must enter). mock splits with its own app_id (producing a
+  // single-rank comm, immediately freed) and must not join color 57.
   MPI_Comm modelpart = MPI_COMM_NULL;
   MPI_Comm_split(MPI_COMM_WORLD, app_id, 0, &modelpart);
   if (modelpart != MPI_COMM_NULL) MPI_Comm_free(&modelpart);

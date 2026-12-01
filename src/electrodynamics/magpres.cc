@@ -76,8 +76,8 @@ void MagneticPressureGravityBlock(const MagpresInput& in, const int i_begin,
       const double d22 = in.dvec[in.Dvec(di, lat, 2, 2)];
       const double d32 = in.dvec[in.Dvec(di, lat, 3, 2)];
       const double dee = in.dddarr[in.Interior(di, lat)];
-      // k 最快的裸列：Plasma/At 都是 (j*W+i)*nlev+(k-1) 的线性地址，
-      // 基址一次算好，内层只走连续的 k。跨 i/lat 的模板另起基址。
+      // Raw column with fastest-varying k: Plasma/At use linear layout (j*W+i)*nlev+(k-1);
+      // precompute base pointers once so the inner loop traverses contiguous k. Separate base pointers for i/lat stencil neighbors.
       const double* __restrict__ zp = in.z.data() + in.Plasma(1, i, lat);
       const double* __restrict__ opp = in.op.data() + in.Plasma(1, i, lat);
       const double* __restrict__ o2pp = in.o2p.data() + in.Plasma(1, i, lat);
@@ -101,8 +101,8 @@ void MagneticPressureGravityBlock(const MagpresInput& in, const int i_begin,
       const double* __restrict__ tiS = in.ti.data() + in.Plasma(1, i, lat - 1);
       double* __restrict__ je1p = out->je1.data() + out->At(1, i, lat);
       double* __restrict__ je2p = out->je2.data() + out->At(1, i, lat);
-      // 除 sumtm/sumtp 外的公共体（k 首尾分支按板子传入，和原来逐格的求值
-      // 次序一字相同）。lat 分支对整行一致，不挡向量化。
+      // Common body excluding sumtm/sumtp (first/last k branches passed via arguments, matching
+      // the original per-cell evaluation order verbatim). The lat branch is uniform across the row and does not block vectorization.
       const auto cell = [&](std::size_t n, double sumt, double sumtm,
                             double sumtp) __attribute__((always_inline)) {
         const double halfz = 0.5 * (zp[n] + zp[n + 1]);
@@ -127,10 +127,10 @@ void MagneticPressureGravityBlock(const MagpresInput& in, const int i_begin,
         double jmagp_horlon = -10.0 * kBoltz * (horlon_ne + horlon_t) *
                               fac_horlon / (kRe + halfz);
 
-        // magpres_g.F:173 写的是 `lat /= 1 .or. lat /= nlat`。nlat>1 时恒真，
-        // 极点那一支走不到。减号后的 k+1 项读的是 lat+1，与加号同一纬度。
-        // 分支对整行一致：先无条件算好再三目选择，谓词化不挡向量化；
-        // nlat==1 的退化情形仍走 0（与原来逐字等价）。
+        // magpres_g.F:173 checks `lat /= 1 .or. lat /= nlat`, which is always true when nlat>1,
+        // so the polar zero branch is unreachable. The subtracted k+1 term reads lat+1, matching the added term's latitude.
+        // Branch is uniform across the row: compute unconditionally then select with ternary so predication does not block vectorization;
+        // the degenerate nlat==1 case still takes 0 (verbatim equivalent to the original).
         const double horlat_ne_raw =
             0.5 * (neN[n] + neN[n + 1]) - 0.5 * (neS[n] + neN[n + 1]);
         const double horlat_t_raw = teN[n] + tiN[n] - (teS[n] + tiS[n]);
@@ -156,8 +156,8 @@ void MagneticPressureGravityBlock(const MagpresInput& in, const int i_begin,
         je1p[n] = (d11 * j_glon + d21 * j_glat + d31 * j_gz) / hgt2 / dee;
         je2p[n] = (d12 * j_glon + d22 * j_glat + d32 * j_gz) / hgt1 / dee;
       };
-      // k=1：sumtm 前差；k==nlevp1-1（nlevp1==2）时 sumtp 取 2*sumt-sumtm，
-      // 与原循环 k==1 && k==nlevp1-1 双命中一致。
+      // k=1: forward difference for sumtm; when k==nlevp1-1 (nlevp1==2), sumtp takes 2*sumt-sumtm,
+      // matching the original loop hitting both k==1 and k==nlevp1-1.
       {
         const double sumt = tep[0] + tip[0];
         const double sumtm = 2.0 * tep[0] - tep[1] + 2.0 * tip[0] - tip[1];
@@ -196,7 +196,7 @@ void FillMagpresPeriodicColumns(MagpresOutput* out) {
   const int nlat = out->nlat;
   const int nlevp1 = out->nlevp1;
   const int nlonp4 = nlon + 4;
-  // mp_periodic_f3d 的 np=1 分支。
+  // np=1 branch of mp_periodic_f3d.
   for (int lat = 1; lat <= nlat; ++lat) {
     for (int k = 1; k <= nlevp1; ++k) {
       out->je1[out->At(k, 1, lat)] = out->je1[out->At(k, nlon + 1, lat)];

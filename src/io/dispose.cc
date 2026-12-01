@@ -35,7 +35,7 @@ std::expected<DisposeScript, std::string> DisposeScript::Open(
   DisposeScript script;
   script.path_ = ScriptName(pid);
   script.hpss_path_ = hpss_path;
-  // dispose.F:146-158：hpss_path == '/home/<logname>'（无子目录）时不加 -P。
+  // dispose.F:146-158: omit -P when hpss_path == '/home/<logname>' (no subdir).
   const std::string bare = logname.empty() ? "" : "/home/" + logname;
   script.opt_ = (!bare.empty() && hpss_path == bare) ? "" : "-P ";
   std::ofstream out(script.path_, std::ios::trunc);
@@ -55,7 +55,7 @@ std::expected<void, std::string> DisposeScript::Add(
   if (HasPutLine(path_, diskfile)) {
     return {};
   }
-  // hpss_file = hpss_path/diskfile（只取 basename，Fortran 传的就是文件名）。
+  // hpss_file = hpss_path/diskfile (basename only; Fortran passes just the filename).
   const std::string base = std::filesystem::path(diskfile).filename().string();
   const std::string hpss_file = hpss_path_ + "/" + base;
   std::ostringstream put;

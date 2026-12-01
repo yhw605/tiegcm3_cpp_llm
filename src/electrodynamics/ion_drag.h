@@ -7,24 +7,26 @@
 
 namespace tiegcm {
 
-// lamdas 的逐纬度编排，对应 dynamics.F:418-441 的
+// Per-latitude orchestration of lamdas, matching dynamics.F:418-441:
 //   do lat=lat0,lat1 ; call lamdas(...,1,nlevp1,lon0,lon1,lat)
-// 读 input 的 time_level（Fortran 传 itp）上的
-// tn/xnmbar/o2/o1/he/ti/te/o2p/op，以及没有时间维的 n2/nplus/n2p/nop/etot；
-// 写 state 的 lxx/lyy/lxy/lyx/lam1（全层 1..nlevp1）与 ped/hall/q1/q2（半层
-// 1..nlevp1-1）。E=0 时电场为 0，q1/q2 保持 0；et 为真时 settei 读它们。
+// Reads tn/xnmbar/o2/o1/he/ti/te/o2p/op at input's time_level (itp in Fortran),
+// as well as time-independent n2/nplus/n2p/nop/etot; writes lxx/lyy/lxy/lyx/lam1
+// (full levels 1..nlevp1) and ped/hall/q1/q2 (half-levels 1..nlevp1-1) to state.
+// When E=0 the electric field is 0 and q1/q2 remain 0; settei reads them when et is true.
 //
-// lon0..lon1、lat0..lat1 是本任务的内部模型下标（Fortran mpi.F 的
-// lon0:lon1、lat0:lat1，含两端任务分到的周期点）。lamdas 只在这个范围里循环，
-// 既不读也不写 ±2 晕区，所以这里没有任何 MPI 通信。
+// lon0..lon1 and lat0..lat1 are this task's interior model indices (lon0:lon1 and
+// lat0:lat1 in Fortran mpi.F, including periodic points assigned to end tasks).
+// lamdas loops only over this range and neither reads nor writes the ±2 halos,
+// so no MPI communication occurs here.
 //
-// 磁量取自 DeriveMagField 的内点网格，按 magdyn 的周期延拓取模型经度上的值：
-// Fortran 把 rlatm/dipmag/sndec/... 存在模型经度 i+2 处（magfield.F:122-131），
-// 并把周期点写成内点末/首两列的副本（magfield.F:160-178）。
+// Magnetic quantities are taken from DeriveMagField's interior grid using magdyn's
+// periodic extension along model longitude: Fortran stores rlatm/dipmag/sndec/...
+// at model longitude i+2 (magfield.F:122-131) and writes periodic points as copies
+// of the last/first two interior columns (magfield.F:160-178).
 //
-// colfac 是 namelist 的 COLFAC（input.F:618-620 默认 1.5），lamdas.F:163 与
-// oplus.F:371 共用同一个键，所以它由调用方从 Input 一次性传进来，两个消费者
-// 不许各留自己的默认。
+// colfac is namelist COLFAC (input.F:618-620, default 1.5); lamdas.F:163 and
+// oplus.F:371 share the same key, so the caller passes it in once from Input and
+// neither consumer keeps its own default.
 void ComputeIonDrag(const Grid& grid, const State& input, int time_level,
                     int lon0, int lon1, int lat0, int lat1,
                     const MagFieldDerived& magnetic, double colfac,

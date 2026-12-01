@@ -28,15 +28,17 @@ struct AmieSample;
 struct MageImport;
 struct SeeTable;
 
-// 把 magdyn 的内点派生场搬到 oplus 要用的整网格形状上（周期列与最外两圈纬行）。
-// 对应 Fortran 的 magfield_module：bx/by/bz/bmod2 在 (nlonp4,-1:nlat+2) 上，内点
-// 列 i 落在模型经度 i+2（magfield.F:122-131），周期列按 magfield.F:160-178 复制，
-// 纬行 j=-1,0,nlat+1,nlat+2 按 magfield.F:145-156 取对跖点、bx/by 变号。
-// 一个 run 只做一次（apxparm+magdyn 也是只做一次），所以别放进每步的工作区。
+// Copy magdyn interior derived fields onto the full-grid shape used by oplus
+// (periodic columns and the two outermost latitude rows).
+// Matches Fortran magfield_module: bx/by/bz/bmod2 on (nlonp4,-1:nlat+2), where
+// interior column i maps to model longitude i+2 (magfield.F:122-131), periodic
+// columns are copied per magfield.F:160-178, and latitude rows j=-1,0,nlat+1,nlat+2
+// take antipodal points with sign-flipped bx/by per magfield.F:145-156.
+// Executed once per run (same as apxparm+magdyn), so do not place in per-step scratch.
 [[nodiscard]] OplusMagnetic SampleOplusMagnetic(
     const Grid& grid, const MagFieldDerived& magnetic);
 
-// dynamics.F 一个物理步的编排入口。
+// Orchestration entry point for one dynamics.F physics step.
 struct DynamicsStepConfig {
   const DerivedConstants* constants = nullptr;
   const Grid* grid = nullptr;
@@ -44,26 +46,28 @@ struct DynamicsStepConfig {
   int ntask_lon = 1;
   int ntask_lat = 1;
   int year = 0;
-  // 年积日 1..366（Fortran iday）：eddy_dif>0 时涡扩散背景按日查表。
-  // 由 temperature_step 的 prepare 按 physics.day 折好传进来。故意不给缺省，
-  // 漏设的构造点编译即报错（day=0 会被钳到 1 月 1 日，静默用错天）。
+  // Day of year 1..366 (Fortran iday): used for eddy diffusion background table
+  // lookup when eddy_dif>0. Folded from physics.day by temperature_step's
+  // prepare. Intentionally left without a default so omitted call sites fail to
+  // compile (day=0 would clamp to Jan 1 and silently use the wrong day).
   int day;
-  // N(2D)+O2 速率开关（input.duff，缺省 false 即 Fortran 缺省 .false.）。
+  // N(2D)+O2 rate switch (input.duff; default false matches Fortran .false.).
   bool duff = false;
   double f107 = 0;
   double f107a = 0;
-  // Joule 加热乘子（input.forcing.joulefac，namelist 缺省 1.5）。
+  // Joule heating multiplier (input.forcing.joulefac, namelist default 1.5).
   double joulefac = 1.5;
   PhysicsSpec physics;
-  // 极光椭圆的外强迫。power/ctpoten 来自 JSON 的 forcing；by_imf 在 HEELIS 且
-  // namelist 没写 BY 时是 0（input.F:2145-2148）。potential_model 为 "HEELIS"
-  // 时对 by 限幅。sun 是本步 sunloc 的结果，aurora 用它的偶极经度当 sunlons。
-  // aurora 为假时这四项不读。
+  // Auroral oval external forcing. power/ctpoten come from JSON forcing; by_imf
+  // is 0 under HEELIS when BY is omitted from namelist (input.F:2145-2148).
+  // Clamps by when potential_model is "HEELIS". sun is this step's sunloc
+  // result; aurora uses its dipole longitude as sunlons. These four are unread
+  // when aurora is false.
   const SunLocation* sun = nullptr;
-  // calc_helium=1 时用它做 flx_arg 的水平拉普拉斯。为空则拒绝。
-  // 系数网格对不上模式网格时，拉普拉斯内部做 interp2d。
+  // Used for horizontal Laplacian of flx_arg when calc_helium=1. Rejected if null.
+  // Performs interp2d internally if coefficient grid differs from model grid.
   const SpectralLaplacian* helium_lap = nullptr;
-  // doEclipse。空指针不乘太阳加热。目录本身跨步保留圆周量，调用方持有。
+  // doEclipse. Null skips solar heating scaling. Catalog persists circumferential state across steps and is caller-owned.
   EclipseCatalog* eclipse = nullptr;
   const SapsTable* saps = nullptr;
   double kp = 1.0e36;
@@ -71,46 +75,53 @@ struct DynamicsStepConfig {
   double ctpoten = 0;
   double by_imf = 0;
   std::string potential_model;
-  // Weimer 本步的椭圆。为空则极光仍只用 aurora_cons。
+  // Weimer oval for this step. If null, aurora uses only aurora_cons.
   const AuroraGeometry* aurora_geometry = nullptr;
-  // 本步 getamie。active 为假时极光不改 alfa/flux。
+  // This step's getamie sample. When active is false, aurora leaves alfa/flux unchanged.
   const AmieSample* amie = nullptr;
-  // import_mage 的结果。空着时极光不读 geng/gflx。
+  // import_mage result. When null, aurora does not read geng/gflx.
   const MageImport* gamera = nullptr;
   ThermalWorkspace* work = nullptr;
-  // magdyn 的派生磁场（tgcm.F:91 的 apxparm + tgcm.F:125 的 magdyn，整个 run
-  // 只做一次，历元固定为 start_year+start_day/366）。lamdas 已经接线，所以缺
-  // 它就不能算，配置层必须显式装配好传进来。
+  // Derived magnetic field from magdyn (apxparm at tgcm.F:91 + magdyn at
+  // tgcm.F:125; computed once per run with epoch fixed to start_year+start_day/366).
+  // lamdas is already wired to it, so computation cannot proceed without it;
+  // configuration layer must assemble and pass it explicitly.
   const MagFieldDerived* magnetic = nullptr;
-  // ionvel 要的 rjac 与原始高斯分量。dynamo 为真时必须有；为假时不读。
+  // rjac and raw Gauss components needed by ionvel. Required when dynamo is true; unread when false.
   const MagneticGeometry* geometry = nullptr;
-  // oplus 的四件：namelist 的那七个 O+ 键与 COLFAC、子步数、它自己的持久工作区、
-  // 以及按整网格取好的磁场。NSTEP_SUB 取自 Input::nstep_sub（input.F:616 默认
-  // 10）；COLFAC 由 lamdas 与 oplus 共用同一个 IonosphereSpec::colfac，所以这里
-  // 不再有第二个副本。缺工作区或磁场就拒绝执行，理由同 magnetic。
+  // Four oplus components: the seven O+ namelist keys plus COLFAC, substep count,
+  // its persistent scratch, and full-grid sampled magnetic field. NSTEP_SUB comes
+  // from Input::nstep_sub (input.F:616 default 10); COLFAC is shared between
+  // lamdas and oplus via IonosphereSpec::colfac so there is no duplicate copy.
+  // Execution is rejected if scratch or magnetic field is missing (same reason as magnetic).
   IonosphereSpec ionosphere;
   int nstep_sub = 10;
   OplusScratch* oplus_scratch = nullptr;
   const OplusMagnetic* oplus_magnetic = nullptr;
-  // SEE 太阳通量表（soldata.F）。非空时本步光谱由它插值给出，不再走 EUVAC；
-  // 空指针保持旧行为。表由调用方持有，整个 run 有效。
+  // SEE solar flux table (soldata.F). When non-null, this step's spectrum is
+  // interpolated from it instead of EUVAC; null preserves legacy behavior.
+  // Caller owns the table for the whole run.
   const SeeTable* see = nullptr;
-  // WP4 的微量成分。Fortran 把每个物种的源汇/边界放在自己的 module 里
-  //（comp_n2d.F:19-23、comp_n4s.F:27-31、comp_no.F:15-19、comp_ar.F:18-22），minor
-  // 的局部数组则各物种串用同一份（核完全覆写它自己读的每一件暂存），所以这里是每
-  // 物种一个 MinorSpeciesData、全局一份 MinorScratch。接线到哪个物种就要求哪个不
-  // 为空，缺了就拒绝执行（理由同 magnetic/oplus_magnetic）。
+  // Minor species for WP4. Fortran keeps each species' sources/sinks and
+  // boundary data in its own module (comp_n2d.F:19-23, comp_n4s.F:27-31,
+  // comp_no.F:15-19, comp_ar.F:18-22), while minor's local arrays are reused
+  // serially across species (the kernel completely overwrites every scratch it
+  // reads); hence one MinorSpeciesData per species and one shared MinorScratch.
+  // Any wired species must be non-null or execution is rejected (same reason as
+  // magnetic/oplus_magnetic).
   MinorSpeciesData* minor_n2d = nullptr;
   MinorSpeciesData* minor_n4s = nullptr;
   MinorSpeciesData* minor_no = nullptr;
   MinorSpeciesData* minor_ar = nullptr;
   MinorScratch* minor_scratch = nullptr;
-  // WP5 的主成分化学系数 fs。Fortran 把它放在 chemrates_module 里，由 chemrates
-  // 分配（chemrates.F:154）、comp_o2o 填、comp 读——跨那两个调用的逐纬度循环存活，
-  // 所以它也是编排层持有的一份暂存，而不是 comp_o2o 的局部量。
+  // Major-species chemistry coefficients fs for WP5. Fortran stores it in
+  // chemrates_module, allocated by chemrates (chemrates.F:154), populated by
+  // comp_o2o, and read by comp—surviving across the per-latitude loops of those
+  // two calls—so it is held by the orchestration layer rather than local to comp_o2o.
   MajorChemistry* o2o_fs = nullptr;
-  // comp 的求解暂存（三件 upd 场的跨纬度形状 + 装配好的块系数）。与 MinorScratch
-  // 同一处理：Fortran 那边是 comp 的局部数组，但 filter_o2o 与时间平滑之间要用它。
+  // Solver scratch for comp (per-latitude shape of the three upd fields +
+  // assembled block coefficients). Same handling as MinorScratch: local arrays in
+  // Fortran comp, needed between filter_o2o and time smoothing.
   MajorSpeciesScratch* major_scratch = nullptr;
 };
 
@@ -119,9 +130,10 @@ struct DynamicsStep {
   double wind_max_relative_residual = 0;
 };
 
-// 按 dynamics.F 的次序推进一个物理步；未移植的项在 .cc 里逐条标注去向。
-// physics.dynamo 为真时拒绝执行。physics.calc_helium 为真时要有与模式网格
-// 相同的谱拉普拉斯，否则拒绝。physics.aurora 为真时要有本步的日下点。
+// Advance one physics step in dynamics.F order; unported items are annotated
+// per target in the .cc file. Rejects if physics.dynamo is true. Requires a
+// spectral Laplacian matching the model grid when physics.calc_helium is true.
+// Requires this step's subsolar point when physics.aurora is true.
 [[nodiscard]] std::expected<DynamicsStep, std::string> AdvanceDynamics(
     const DynamicsStepConfig& config, ModelTime time, State* state);
 

@@ -13,13 +13,13 @@
 namespace tiegcm {
 namespace {
 
-// settei.F:104-111 的局部常量。
-constexpr double kFpolar = -3.0e9;  // 极区 TE 热流
-constexpr double kDel = 1.0e-6;     // te≈tn 时避免 0/0 的判据
-constexpr double kAlam = 0.0069;    // L(E,O1D) 对中性加热的修正因子
+// Local constants from settei.F:104-111.
+constexpr double kFpolar = -3.0e9;  // Polar TE heat flux
+constexpr double kDel = 1.0e-6;     // Threshold to avoid 0/0 when te ~ tn
+constexpr double kAlam = 0.0069;    // L(E,O1D) correction factor for neutral heating
 constexpr double kAd = 0.0091;
 constexpr double kSd = 2.3e-11;
-constexpr double kSpval = 1.0e36;  // params.F:38 的 spval
+constexpr double kSpval = 1.0e36;  // spval from params.F:38
 
 }  // namespace
 
@@ -51,7 +51,7 @@ void SolveElectronTemperature(const DerivedConstants& constants,
   const double rmass_o1 = constants.RmassO1();
   const SpeciesBoundary bnd = SpeciesBoundaryMatrix(dz);
 
-  // settei.F:137-138。
+  // settei.F:137-138.
   double f107te = config.f107;
   if (f107te > 235.0) {
     f107te = 235.0;
@@ -186,7 +186,7 @@ void SolveElectronTemperature(const DerivedConstants& constants,
       double* __restrict__ col_lei = loss_ei.data() + col_off;
       double* __restrict__ col_lin = loss_in.data() + col_off;
 
-      // 1) 界面插值 + 电子热传导系数 tek0（settei.F:214-285）。
+      // 1) Interface interpolation + electron thermal conductivity tek0 (settei.F:214-285).
       const double tlbc_v = work->tlbc(i, lat);
       {
         const double o2_0 = p_o2[0];
@@ -250,7 +250,7 @@ void SolveElectronTemperature(const DerivedConstants& constants,
             7.5e5 / (1.0 + 3.22e4 * tet * tet / p_ne[n] * bracket) * evergs;
       }
 
-      // 2) 三对角初值、总电离率 qtot、root_ne、以及批处理超越函数输入。
+      // 2) Initial tridiagonal terms, total ionization rate qtot, root_ne, and batched transcendental inputs.
       const double pc_fac = sdm * inv_dz2;
 #pragma GCC ivdep
       for (int k = 0; k <= n; ++k) {
@@ -299,7 +299,7 @@ void SolveElectronTemperature(const DerivedConstants& constants,
         col_r[n - 1] = 0.0;
       }
 
-      // 3) AVX2 批量计算 log(b_qea), exp(poly), exp(b_e1a), exp(b_e2a)。
+      // 3) AVX2 batched computation of log(b_qea), exp(poly), exp(b_e1a), exp(b_e2a).
       int kv = 0;
       for (; kv + 4 <= n; kv += 4) {
         Log4(b_qea + kv, b_qel + kv);
@@ -340,7 +340,7 @@ void SolveElectronTemperature(const DerivedConstants& constants,
         b_e2v[kv] = std::exp(b_e2a[kv]);
       }
 
-      // 4) 融合 DO 20 + DO 500 + DO 24（全柱 L1 寄存器计算，零 2D 过渡数组）。
+      // 4) Fused DO 20 + DO 500 + DO 24 (whole-column L1 register calculation, zero 2D scratch arrays).
       const double c_ei_const = 3.2e-8 * 15.0 * evergs * rmass_o1;
       const double c_in_const = 1.0e-14 * evergs;
 #pragma GCC ivdep
@@ -412,7 +412,7 @@ void SolveElectronTemperature(const DerivedConstants& constants,
         b_qeni[k] = (loss_en * (te - tn) + qei) * avo / xnm;
       }
 
-      // 5) DO 27：累加 q_eni 到 qtotal，并预填 te_out（供周期列保留原值）。
+      // 5) DO 27: accumulate q_eni into qtotal and pre-fill te_out (to preserve periodic columns).
 #pragma GCC ivdep
       for (int k = 0; k < n - 1; ++k) {
         p_qtotal[k + 1] += 0.5 * (b_qeni[k] + b_qeni[k + 1]);
@@ -428,7 +428,7 @@ void SolveElectronTemperature(const DerivedConstants& constants,
     SolveTridiagonal(p, q, r, rhs, te_out, lev0, lev1, lev0, lev1 - 1, lon0,
                      lon1, lon_max);
 
-    // 6) Te = Te^(2/7) 批量 AVX2 PowC4 + 钳位 + 离子温度 Ti 融合回写。
+    // 6) Te = Te^(2/7) batched AVX2 PowC4 + clamping + fused ion temperature Ti writeback.
     for (int i = lon0; i <= lon1; ++i) {
       const std::size_t col_off = static_cast<std::size_t>(nlev) * (i - lon0);
       const double* __restrict__ col_te_in = te_out.data() + col_off;

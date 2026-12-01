@@ -7,9 +7,10 @@
 namespace tiegcm {
 
 std::vector<double> ArgonGlcmProfile(const Grid& grid) {
-  // comp_ar.F:111-119 的那张表：29 个 0.5 km 一档的界面高度与对应的 Ar 混合比。
-  // Fortran 里两者都是默认 real（float32），但这些数（zibot+k*0.5 与两位有效数字
-  // 的混合比）在 float32 下与 double 无差别，插值的差别只来自算术精度本身。
+  // Table from comp_ar.F:111-119: 29 interface heights at 0.5 km steps and their
+  // corresponding Ar mixing ratios. In Fortran both are default real (float32),
+  // but these values (zibot+k*0.5 and the tabulated mixing ratios) are identical
+  // in float32 and double; differences come only from interpolation arithmetic.
   static constexpr double kArGlbm5[] = {
       1.164e-02, 1.074e-02, 9.443e-03, 7.905e-03, 6.342e-03, 4.927e-03,
       3.737e-03, 2.776e-03, 2.017e-03, 1.430e-03, 9.855e-04, 6.575e-04,

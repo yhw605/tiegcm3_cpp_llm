@@ -24,10 +24,10 @@ target_link_libraries(tiegcm INTERFACE
   tiegcm::coupling
 )
 
-# 可执行入口：读 JSON、按 RunModel 装配并跑主循环。用法见 docs/zh/20 号 §7。
+# Executable entry point: reads JSON, assembles via RunModel, and runs the main loop. See docs/zh/20 §7 for usage.
 add_executable(tiegcm_cpp main.cc)
 target_link_libraries(tiegcm_cpp PRIVATE tiegcm::tiegcm MPI::MPI_CXX
   ${TIEGCM_NETCDF})
 target_compile_options(tiegcm_cpp PRIVATE -Wall -Wextra -Wpedantic)
 
-# check_* 手写对照程序已全部迁移到 cpp/tests/ 的 GoogleTest（见 tests/CMakeLists.txt）。
+# Handwritten check_* reference drivers have all been migrated to GoogleTest under cpp/tests/ (see tests/CMakeLists.txt).

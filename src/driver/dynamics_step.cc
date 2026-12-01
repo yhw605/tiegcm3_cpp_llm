@@ -44,8 +44,9 @@ OplusMagnetic SampleOplusMagnetic(const Grid& grid,
   const int nlon = magnetic.nlon;
   const int nlat = magnetic.nlat;
   const int nlonp4 = grid.Nlonp4();
-  // 内点行 + 周期列：模型经度 i 的磁量存在内点列 i+2 上，两端各两列是副本，
-  // InteriorLon 一个映射就把这两件事都覆盖了（magfield.F:122-131 与 160-178）。
+  // Interior rows + periodic columns: magnetic quantities at model longitude i
+  // are stored at interior column i+2 with 2-column duplicates on each end;
+  // InteriorLon maps both cases (magfield.F:122-131 and 160-178).
   for (int j = 1; j <= nlat; ++j) {
     for (int i = 1; i <= nlonp4; ++i) {
       const std::size_t x = magnetic.Idx(InteriorLon(i, nlon), j);
@@ -60,9 +61,10 @@ OplusMagnetic SampleOplusMagnetic(const Grid& grid,
       out.csdec(i, j) = magnetic.csdec[x];
     }
   }
-  // 最外两圈纬行（magfield.F:145-156）：取对跖点的那一列——内点列往后数 nlon/2
-  // 个——并把 bx/by 变号，bz 与 bmod2 保持。oplus 只有 divb 的 by(i,lat±1) 会读到
-  // 它们；rlatm/dipmag/sndec/csdec 在 Fortran 里同样没有这几行，也没有人读。
+  // Outermost two latitude rings (magfield.F:145-156): take the antipodal column
+  // (interior column shifted by nlon/2) and negate bx/by while keeping bz and
+  // bmod2. In oplus, only divb's by(i,lat+-1) reads them; rlatm/dipmag/sndec/csdec
+  // likewise omit these rows in Fortran and have no readers.
   const int rows[4][2] = {
       {-1, 2}, {0, 1}, {nlat + 1, nlat}, {nlat + 2, nlat - 1}};
   for (const auto& row : rows) {
@@ -100,7 +102,7 @@ void ApplyIonDrift(const MagneticGeometry& geom, const Grid& grid,
   double* __restrict__ eey = eey_buf.data();
   double* __restrict__ eez = eez_buf.data();
 
-  // 直接按连续列（ColumnK）计算 ExB 漂移，省掉 4 场转置输入、每纬 7 次堆分配与 4 场回写。
+  // Compute ExB drift directly along contiguous columns (ColumnK), avoiding 4 transposed field inputs, 7 per-latitude heap allocations, and 4 write-backs.
   for (int lat = lat0; lat <= lat1; ++lat) {
     for (int i = lon0; i <= lon1; ++i) {
       const int ig = InteriorLon(i, grid.Nlon());
@@ -180,9 +182,10 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
         "physics.aurora 为真，但没有日下点 sunlons（advance.F:232 的 "
         "sunloc_apex）");
   }
-  // calc_helium=1 走 flx_arg → 谱拉普拉斯 → flx_he，并且不再把氦钳回 pshelb。
-  // 缺拉普拉斯时若放它过去，氦会被静默换成背景值。系数网格对不上时由
-  // ApplyHeliumLaplacian 做 interp2d，这里不再拒绝。
+  // calc_helium=1 runs flx_arg -> spectral Laplacian -> flx_he and no longer clamps
+  // helium back to pshelb. Allowing it through without the Laplacian would silently
+  // replace helium with background values. Grid mismatches on coefficients are
+  // handled by interp2d in ApplyHeliumLaplacian, so they are no longer rejected here.
   if (config.physics.calc_helium && config.helium_lap == nullptr) {
     return std::unexpected(
         "physics.calc_helium 为真，但没有氦的谱拉普拉斯（he_coefs）");
@@ -242,8 +245,8 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
   const int lon_max = grid.Nlonp4();
   const int itp = state->itp;
   const int itc = state->itc;
-  // 子阶段计时：只在 TIEGCM_PHASE_TIMING=1 时启用，0 号秩每步打一行。
-  // 关着时每个块只多一次 bool 判断，不改变任何数值。
+  // Sub-phase timing: enabled only when TIEGCM_PHASE_TIMING=1; rank 0 prints one
+  // line per step. Adds only a bool check per block when disabled, changing no values.
   struct StepTiming {
     bool enabled = std::getenv("TIEGCM_PHASE_TIMING") != nullptr;
     std::chrono::steady_clock::time_point mark =
@@ -258,57 +261,56 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
       mark = now;
     }
   } timing;
-  // ionvel 用的是 pefield 刚写好的 ex/ey/ez 和进入这一步时的 z(itp)。
-  // dynamo 为假时电场保持 0，ui/vi/wi 也保持构造时的 0，不再走一遍除法。
+  // ionvel uses ex/ey/ez just written by pefield and z(itp) at step entry.
+  // When dynamo is false, electric field stays 0 and ui/vi/wi keep their
+  // constructed 0 values, skipping the division pass.
   if (config.physics.dynamo) {
     ApplyIonDrift(*config.geometry, grid, domain, config.ntask_lon, state,
                   config.physics.gamera);
   }
   timing.Lap(&timing.ionvel);
 
-  // dynamics.F 的次序，以及每一项现在的去向（行号取自 tiegcm/src/dynamics.F）：
+  // dynamics.F ordering and where each item now lives (line numbers from tiegcm/src/dynamics.F):
   //   cpktkm           85  AdvanceNeutralTemperature
-  //   swdot           113  AdvanceNeutralTemperature 里调 VerticalVelocity，写
-  //                         omega 的 itc 层；dt 与 duv 读的都是它
-  //   ionvel          129  dynamo 为真时由本步开头的 ex/ey/ez 算 ui/vi/wi
+  //   swdot           113  Calls VerticalVelocity inside AdvanceNeutralTemperature,
+  //                         writing omega at itc; read by both dt and duv
+  //   ionvel          129  When dynamo is true, computes ui/vi/wi from ex/ey/ez at start of step
   //   chapman         155  AdvanceNeutralTemperature
-  //   chemrates_tdep  189  同上
-  //   qrj             216  同上（SolarHeating）
-  //   qinite          248  同上，紧排在 SolarHeating 之后（累加，不是覆写）
-  //   aurora          264  aurora=true 时在 qinite 之后调用 ApplyAurora
-  //   oplus           325  AdvanceOplus（十个子步；系数在子循环之外算一次）
+  //   chemrates_tdep  189  Same as above
+  //   qrj             216  Same as above (SolarHeating)
+  //   qinite          248  Same as above, immediately after SolarHeating (accumulates, does not overwrite)
+  //   aurora          264  Calls ApplyAurora after qinite when aurora=true
+  //   oplus           325  AdvanceOplus (10 substeps; coefficients computed once outside subloop)
   //   elden           371  SolveElectronDensity
-  //   lamdas          424  ComputeIonDrag。电导率与离子拖曳系数从这里开始是
-  //                         真值；ne=op+o2p+nplus+n2p+nop 里的三种次要离子现在
-  //                         由 elden 给出，但 lamdas 读的是 o2p/op 的 **itp**
-  //                         层 （dynamics.F:432-433），那两层的 itc 值要等
-  //                         settei 与 oplus，所以仍不齐全
-  //   comp_*/minor_*  472-631  WP4（n2d、n4s、no、ar）
-  //                         四条已于 2026-10-16 全部接上
-  //                         （comp_n2d/n4s/no/ar + 各自的 minor_*）
-  //   qjnno/qjion     649/666  qjnno 随 WP4 接上，qjion 是 WP3
+  //   lamdas          424  ComputeIonDrag. Conductivities and ion-drag coefficients are
+  //                         now true values; the three minor ions in ne=op+o2p+nplus+n2p+nop
+  //                         are now provided by elden, while lamdas reads the **itp** level
+  //                         of o2p/op (dynamics.F:432-433), whose itc levels await settei
+  //                         and oplus, so they are still incomplete
+  //   comp_*/minor_*  472-631  WP4 (n2d, n4s, no, ar); all four wired as of 2026-10-16
+  //                         (comp_n2d/n4s/no/ar + their minor_* solvers)
+  //   qjnno/qjion     649/666  qjnno wired with WP4; qjion is WP3
   //   qjoule_ti       692  WP3
-  //   settei          715  WP3；TE/TI 在此之前不推进
+  //   settei          715  WP3; TE/TI are not advanced before this
   //   newton/newto3p  750/765  AdvanceNeutralTemperature
-  //   （newto3p 已在 neutral_step 里，紧接 NewtonCooling）
+  //   (newto3p is already in neutral_step, immediately following NewtonCooling)
   //   hdif_bndlatlons 788  AdvanceNeutralTemperature
-  //   hdif3           794  同上
-  //   qjoule_tn       815  本文件里逐纬度调用（dt 之前），写 work->qji_tn
+  //   hdif3           794  Same as above
+  //   qjoule_tn       815  Called per latitude in this file (before dt), writing work->qji_tn
   //   dt              857  AdvanceNeutralTemperature
-  //   duv             893  AdvanceWind。它内部第 488-491 行还要对刚解出的
-  //                         un_upd/vn_upd 调
-  //                         ringfilter（duv.F:908）压极区噪声，由下面注入的
-  //                         uv_filter 完成
-  //   comp_o2o        939  本文件末尾（2026-10-16，WP5-1）
-  //   comp            960  本文件末尾（2026-10-17，WP5-2）。calc_helium=0 那条
-  //                         分支；=1 时上面已经拒绝执行
-  // hdif1/hdif2 在 Fortran 里属于 advance 而不属于
-  // dynamics（advance.F:514/531），AdvanceNeutralTemperature 把它们与 dynamics
-  // 的 hdif_bndlatlons/hdif3/dt 合在了一起；两次晕区交换的位置与 Fortran
-  // 逐条对应（见 neutral_step.cc）。
+  //   duv             893  AdvanceWind. Lines 488-491 internally call ringfilter (duv.F:908)
+  //                         on the newly solved un_upd/vn_upd to suppress polar noise,
+  //                         handled by the injected uv_filter below
+  //   comp_o2o        939  End of this file (2026-10-16, WP5-1)
+  //   comp            960  End of this file (2026-10-17, WP5-2). The calc_helium=0 branch;
+  //                         calc_helium=1 is already rejected above
+  // hdif1/hdif2 belong to advance rather than dynamics in Fortran (advance.F:514/531);
+  // AdvanceNeutralTemperature combines them with dynamics' hdif_bndlatlons/hdif3/dt,
+  // with both halo exchanges matching Fortran one-for-one (see neutral_step.cc).
   //
-  // 除 lamdas 之外，上面标 WP* 的项都保持初值不写：这一步里没有任何代码写它们，
-  // 而每步重写十几个三维场是纯粹的浪费。
+  // Except for lamdas, items marked WP* above remain at initial values without being
+  // written: no code in this step writes them, and rewriting a dozen 3D fields every
+  // step is pure waste.
 
   auto prepared = PrepareNeutralTemperature(
       *config.constants, grid, domain, config.ntask_lon, config.ntask_lat,
@@ -318,8 +320,8 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
     return std::unexpected(prepared.error());
   }
 
-  // aurora（dynamics.F:264）：加在 qrj+qinite 已经写好的电离率上，并写 qteaur。
-  // 关着时 work->qteaur 保持 0，settei 不加。DYNAMO 与 CALC_HELIUM 的拒绝不动。
+  // aurora (dynamics.F:264): adds onto ionization rates already written by qrj+qinite
+  // and writes qteaur. When off, work->qteaur stays 0 and settei skips it. DYNAMO and CALC_HELIUM rejections stay unchanged.
   if (config.physics.aurora) {
     constexpr double kDtr = 3.14159265358979323846 / 180.0;
     AuroraForcing forcing;
@@ -356,11 +358,12 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
   }
   timing.Lap(&timing.prepare);
 
-  // oplus（dynamics.F:325-351）：O+ 的三维输运，每个物理步里子循环 nstep_sub 次。
-  // 输入全读 itp（连 omega 也是——swdot 写的是 itc，oplus 要的是上一步那个），
-  // 输出写 op/op_nm 的 itc 层（含晕区）与三维的 xiop2p/xiop2d/fe/fn。
-  // filter_op 要的整圈经度收集与 dt/duv 用的是同一个注入机制，只是 order 3、
-  // kind=kOplus（ringfilter 的分段二次分支）。
+  // oplus (dynamics.F:325-351): 3D O+ transport, substepped nstep_sub times per
+  // physics step. All inputs read itp (even omega -- swdot writes itc, whereas
+  // oplus needs the previous step's value); outputs write op/op_nm at itc (with
+  // halos) and 3D xiop2p/xiop2d/fe/fn. filter_op's full-circle longitude gather
+  // uses the same injection mechanism as dt/duv, with order 3 and kind=kOplus
+  // (the piecewise-quadratic branch of ringfilter).
   const OplusEnvironment oplus_env{*config.constants, grid,
                                    *config.domain,    config.ntask_lon,
                                    config.ntask_lat,  config.nstep_sub,
@@ -371,30 +374,33 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
                config.oplus_scratch, state);
   timing.Lap(&timing.oplus);
 
-  // elden（dynamics.F:371）。它排在 oplus（325）之后、lamdas（424）之前；op 的
-  // itc 层与 xiop2p/xiop2d 现在都是 oplus 的真值了（在此之前它们一直是 0，
-  // 那个缺项的价钱记在 20 号文档 §6.10 的第 5 条）。
-  // 输入全读 itp，所以放在温度步之后即可；写 ne/o2p 的 itc 层和三维的
-  // nplus/n2p/nop，只循环 lon0:lon1，没有晕区、没有 MPI。
+  // elden (dynamics.F:371). Runs after oplus (325) and before lamdas (424); op's
+  // itc level and xiop2p/xiop2d now hold true oplus values (previously they stayed
+  // 0; the cost of that omission is recorded in doc 20 §6.10 item 5).
+  // All inputs read itp, so placing it after the temperature step is fine;
+  // writes ne/o2p at itc and 3D nplus/n2p/nop, looping only lon0:lon1 with no halos or MPI.
   SolveElectronDensity(*config.constants, grid, *config.work, lon0, lon1, lat0,
                        lat1, state);
   timing.Lap(&timing.elden);
 
-  // lamdas（dynamics.F:418-441）。读 itp，所以放在温度步之后与放在之前等价：
-  // 这一步里没有任何被调项改写 itp 的主成分。它只循环 lon0:lon1、lat0:lat1，
-  // 不碰晕区，因此没有 MPI。
+  // lamdas (dynamics.F:418-441). Reads itp, so placing it after vs before the
+  // temperature step is equivalent: nothing called here modifies itp major
+  // species. Loops only lon0:lon1 and lat0:lat1 without touching halos, hence no MPI.
   ComputeIonDrag(grid, *state, itp, lon0, lon1, lat0, lat1, *config.magnetic,
                  config.ionosphere.colfac, state);
   timing.Lap(&timing.lamdas);
 
-  // comp_n2d + minor_n2d（dynamics.F:470-502）：N(2D) 的源汇装配与它的 3D 输运。
-  // 排在 lamdas（424）之后、微量成分其余三个物种（472-631）与 qjion（666）之前。
-  // comp_n2d 逐纬度写 prod/loss/lbc/ubc，minor 自己扫全部纬度并做周期列、晕区
-  // 交换、tridiagonal 求解与环滤波——环滤波要的整圈经度收集与 dt/duv/oplus 用
-  // 同一套注入机制（dynamics/composition 层不碰 MPI）。
-  // 时间层与 Fortran 逐条一致：comp_n2d 读 itp 与 elden/oplus 写的三维场；minor
-  // 读 SpeciesBoundaryMatrix（bndcmp，init_lbc 时算一次的常量）、tlbc 与 swdot
-  // 本步写好的 omega(itc)——注意这后两者在 qjoule_tn 里取的是 itp，不是 itc。
+  // comp_n2d + minor_n2d (dynamics.F:470-502): N(2D) source/sink assembly and 3D
+  // transport. Ordered after lamdas (424) and before the other three minor
+  // species (472-631) and qjion (666). comp_n2d writes prod/loss/lbc/ubc per
+  // latitude; minor sweeps all latitudes itself and handles periodic columns,
+  // halo exchange, tridiagonal solve, and ring filtering -- ring filter's
+  // full-circle longitude gather uses the same injection mechanism as dt/duv/oplus
+  // (dynamics/composition layers do not touch MPI).
+  // Time levels match Fortran item-for-item: comp_n2d reads itp and 3D fields
+  // written by elden/oplus; minor reads SpeciesBoundaryMatrix (bndcmp, computed
+  // once in init_lbc), tlbc, and omega(itc) just written by swdot -- note that
+  // qjoule_tn takes itp rather than itc for those last two.
   const MinorEnvironment minor_env{
       config.constants,
       config.grid,
@@ -413,12 +419,14 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
   AdvanceMinor(minor_env, kMinorN2D, *config.minor_n2d, config.minor_scratch,
                &state->n2d, &state->n2d_nm, state);
 
-  // comp_n4s + minor_n4s（dynamics.F:516-551）：N(4S) 的源汇与输运。紧排在
-  // minor_n2d 之后——comp_n4s 读的是 n2d 的 **itc** 层（dynamics.F:524 那句注释
-  // 写着「from sub comp_n2d」），也就是上面那次 AdvanceMinor 刚写好的值。次序换到
-  // n2d 之前不会崩、也不会报错，只会让 N4S 用一整天以前的 N2D。
-  // minor 的暂存各物种串用同一份：四个调用在同一步里串行，而核完全覆写它自己
-  // 读的每一件暂存（见 minor_species.cc 的四遍扫描）。
+  // comp_n4s + minor_n4s (dynamics.F:516-551): N(4S) source/sink and transport.
+  // Immediately follows minor_n2d -- comp_n4s reads the **itc** level of n2d
+  // (the comment at dynamics.F:524 reads "from sub comp_n2d"), i.e. the value
+  // just written by AdvanceMinor above. Moving it before n2d would neither crash
+  // nor error, only feed N4S a day-old N2D.
+  // Minor scratch is reused serially across species: all four calls run serially
+  // within the step, and the kernel completely overwrites every scratch item it
+  // reads (see the four passes in minor_species.cc).
   for (int lat = lat0; lat <= lat1; ++lat) {
     CompN4S(*config.constants, *state, itp, *config.work, lev0, lev1, lon0,
             lon1, lat, config.minor_n4s);
@@ -426,10 +434,11 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
   AdvanceMinor(minor_env, kMinorN4S, *config.minor_n4s, config.minor_scratch,
                &state->n4s, &state->n4s_nm, state);
 
-  // comp_no + minor_no（dynamics.F:565-593）：NO 的源汇与输运，位置紧排在
-  // minor_n4s 之后。这个文件里 n4s 取 itp 而不是 itc——所以它对 n4s 慢一步，这一
-  // 段次序在数值上不是死的；死的只有 n2d 那一段（dynamics.F:573 取 itc，本步
-  // minor_n2d 的产物，所以必须排在 minor_n2d 之后）。
+  // comp_no + minor_no (dynamics.F:565-593): NO source/sink and transport,
+  // immediately after minor_n4s. Here n4s reads itp rather than itc -- so it
+  // lags n4s by one step and this ordering is not numerically rigid; only the
+  // n2d ordering is rigid (dynamics.F:573 reads itc, produced by minor_n2d in
+  // this step, so it must follow minor_n2d).
   for (int lat = lat0; lat <= lat1; ++lat) {
     CompNO(*config.constants, *state, itp, *config.work, lev0, lev1, lon0, lon1,
            lat, config.minor_no);
@@ -437,15 +446,17 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
   AdvanceMinor(minor_env, kMinorNO, *config.minor_no, config.minor_scratch,
                &state->no, &state->no_nm, state);
 
-  // comp_ar + minor_ar（dynamics.F:610-629）：Argon 的边界条件与输运，紧排在
-  // minor_no 之后。comp_ar 的形参表里没有任何场（dynamics.F:611 只给 lon0/lon1/
-  // lat），它唯一读进来的数值是 ar_glbm——Fortran 在 alloc_ar（comp_ar.F:92-143）
-  // 里对整个 run 算一次，而它只依赖网格。这里每步重算一遍同一条廓线：nlevp1 点的
-  // 一次插值，代价可以忽略，换来的是不必再往 config 里塞一个持久成员（与
-  // SpeciesBoundaryMatrix 同一处理）。
-  // minor_ar 的形状与前三条完全一致：物种本身读 itp 写 itc（dynamics.F:625-628），
-  // 只有 w 取 itc（624）。它是四个物种里唯一 alfa≠0 的那个，热扩散项从这里开始
-  // 真的进得了 minor.F:379-388。
+  // comp_ar + minor_ar (dynamics.F:610-629): Argon boundary conditions and
+  // transport, immediately after minor_no. comp_ar takes no fields in its
+  // argument list (dynamics.F:611 passes only lon0/lon1/lat); its sole input
+  // values are ar_glbm, which Fortran computes once per run in alloc_ar
+  // (comp_ar.F:92-143) depending only on the grid. Recomputing this same
+  // nlevp1-point interpolation profile each step has negligible cost and avoids
+  // adding another persistent member to config (same treatment as SpeciesBoundaryMatrix).
+  // minor_ar has the exact same shape as the previous three: the species itself
+  // reads itp and writes itc (dynamics.F:625-628), while only w takes itc (624).
+  // It is the only one of the four species with alfa!=0, so thermal diffusion
+  // actually enters minor.F:379-388 here.
   const std::vector<double> ar_glbm = ArgonGlcmProfile(grid);
   for (int lat = lat0; lat <= lat1; ++lat) {
     CompAR(ar_glbm, lon0, lon1, lat, config.minor_ar);
@@ -455,32 +466,37 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
   config.minor_scratch->EndStepCache();
   timing.Lap(&timing.minor);
 
-  // qjnno（dynamics.F:648-658）：N 与 NO 化学对中性加热的贡献，**累加**进
-  // work->qtotal，排在 qjion（666）之前——两块都是累加，先后只影响浮点求和次序。
-  // 它读 n2d 的 itc（本步 minor_n2d 的产物），而 no/n4s 读 itp：minor_no/minor_n4s
-  // 刚写好的那一份它用不上。所以这一段对 n2d 的次序是死的，对 no/n4s 不是。
+  // qjnno (dynamics.F:648-658): N and NO chemical contribution to neutral
+  // heating, **accumulated** into work->qtotal before qjion (666) -- both
+  // accumulate, so order only affects floating-point summation order. It reads
+  // n2d at itc (this step's minor_n2d output) and no/n4s at itp, not using the
+  // values just written by minor_no/minor_n4s. Thus ordering wrt n2d is rigid,
+  // whereas wrt no/n4s it is not.
   for (int lat = lat0; lat <= lat1; ++lat) {
     NoChemistryHeating(*config.constants, *state, itp, lev0, lev1, lon0, lon1,
                        lat, config.work);
   }
 
-  // qjion（dynamics.F:665-684）：离子化学对中性加热的贡献，**累加**进
-  // work->qtotal。读 elden 刚写的三维 n2p/nplus/nop 与 oplus 的 xiop2p/xiop2d，
-  // o2/o1/o2p/op/ne/xnmbar/xnmbari 等取 itp（与 Fortran 逐条一致）。
+  // qjion (dynamics.F:665-684): ion chemistry contribution to neutral heating,
+  // **accumulated** into work->qtotal. Reads 3D n2p/nplus/nop just written by
+  // elden and xiop2p/xiop2d from oplus, while o2/o1/o2p/op/ne/xnmbar/xnmbari
+  // take itp (matching Fortran item-for-item).
   for (int lat = lat0; lat <= lat1; ++lat) {
     IonChemistryHeating(*config.constants, *state, itp, lev0, lev1, lon0, lon1,
                         lat, config.work);
   }
 
-  // qjoule_ti（dynamics.F:692-708）：离子焦耳加热，写 work->qji_ti，供 settei 的
-  // 离子温度用。E=0 时 ui/vi/wi=0，但中性风项与 mfac·λ₁ 让它并不为 0。
+  // qjoule_ti (dynamics.F:692-708): ion Joule heating, written to work->qji_ti
+  // for settei's ion temperature. When E=0, ui/vi/wi=0, but neutral wind terms
+  // and mfac*lam1 keep it non-zero.
   JouleHeatingIon(*config.constants, *state, itp, lev0, lev1, lon0, lon1, lat0,
                   lat1, config.work);
   timing.Lap(&timing.heating);
 
-  // settei（dynamics.F:715-738）：解 te/ti 写进 itc，并把电子/中性与电子/离子
-  // 碰撞加热 q_eni 累加进 work->qtotal。必须排在 dt 之前——dt 消费的是
-  // qrj+qinite+qjion+settei 四份累加完的 qtotal。
+  // settei (dynamics.F:715-738): solves te/ti into itc and accumulates
+  // electron-neutral and electron-ion collisional heating q_eni into
+  // work->qtotal. Must precede dt, which consumes qtotal summed across
+  // qrj+qinite+qjion+settei.
   const ElectronTemperatureConfig te_config{
       config.f107, config.ionosphere.electron_heating, config.ionosphere.te_cap,
       config.ionosphere.ti_cap, config.ionosphere.et};
@@ -489,25 +505,28 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
                            lon1, lat0, lat1, lon_max, config.work, state);
   timing.Lap(&timing.settei);
 
-  // qjoule_tn（dynamics.F:812-829）：中性温度的焦耳加热，写 work->qji_tn，dt
-  // 在 qtotal 之外单独把它计进 total_heat（dt.F:196）。Fortran 那里没有任何开关
-  // 门控，所以 E=0 也照样要算：ui/vi/wi 是 0，但 (0-un)²、(0-vn)²、(0-(-H·omega))²
-  // 三项还在，而 lam1 从 WP3-2 起是真值。
-  // 时间层要紧：Fortran 传的是 w(...,itp) 与 scht(...,itp)——上一步的 swdot 结果，
-  // 不是本步 swdot 刚写好的 itc（dt/duv 用的才是 itc 那一份）。
-  // joulefac 现在是 JSON 键（input.forcing.joulefac，namelist 缺省 1.5）。
-  // GAMERA 耦合时 Fortran 强制 1.0（qjoule.F:129-134，MAGE 修改，与 namelist
-  // 无关）；C++ 同口径，不读 JSON 值。
+  // qjoule_tn (dynamics.F:812-829): neutral-temperature Joule heating, written
+  // to work->qji_tn; dt separately includes it in total_heat outside qtotal
+  // (dt.F:196). Fortran has no gating switch, so it still runs when E=0:
+  // ui/vi/wi are 0, but (0-un)^2, (0-vn)^2, (0-(-H*omega))^2 remain, and lam1
+  // has been true-valued since WP3-2.
+  // Time level matters: Fortran passes w(...,itp) and scht(...,itp) -- the
+  // previous step's swdot result, not the itc value just written by swdot
+  // this step (which dt/duv use).
+  // joulefac is now a JSON key (input.forcing.joulefac, namelist default 1.5).
+  // Under GAMERA coupling, Fortran forces 1.0 (qjoule.F:129-134, MAGE mod,
+  // ignoring namelist); C++ matches that without reading the JSON value.
   const double joulefac = config.physics.gamera ? 1.0 : config.joulefac;
   for (int lat = lat0; lat <= lat1; ++lat) {
     JouleHeatingNeutral(*state, itp, lev0, lev1, lon0, lon1, lat, joulefac,
                         config.work);
   }
-  // dyndiag（dynamics.F:839-851）：AMIE 位形的发电机诊断，写 work 的
-  // qamie_sec/qwind_sec，次历史的 QAMIE1/QWIND1（与 SIGMA1/SIGMA2 一起）从这里
-  // 来。Fortran 的 iamie>0 门（input.F:756-761，amienh/amiesh 在位才置 1）；
-  // C++ 侧 amie 没采样到（active 为假）就不算，写出方按无生产者跳过，
-  // 与 def_fsech 的“data 未 associated 就不定义”同口径。
+  // dyndiag (dynamics.F:839-851): dynamo diagnostics for AMIE configuration,
+  // writing work's qamie_sec/qwind_sec; secondary history QAMIE1/QWIND1 (along
+  // with SIGMA1/SIGMA2) come from here. Fortran gates on iamie>0 (input.F:756-761,
+  // set to 1 only when amienh/amiesh are present); on the C++ side, skipped if
+  // amie was not sampled (active is false), and the writer skips it as
+  // unproduced, matching def_fsech's "skip definition when data is unassociated".
   if (config.amie != nullptr && config.amie->active) {
     for (int lat = lat0; lat <= lat1; ++lat) {
       DyndiagMagColumn mag;
@@ -519,8 +538,8 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
       mag.sn2dec.assign(static_cast<std::size_t>(width), 0.0);
       for (int col = 0; col < width; ++col) {
         const int i = lon0 + col;
-        // InteriorLon 把模型经度（含两端周期列）映到磁场内点列，省掉 Fortran
-        // 的 bmod_lat 周期拼凑（dyndiag.F:139-142）。
+        // InteriorLon maps model longitudes (including periodic end columns) to
+        // magnetic interior columns, avoiding Fortran's bmod_lat periodic stitching (dyndiag.F:139-142).
         const std::size_t x =
             config.magnetic->Idx(InteriorLon(i, config.magnetic->nlon), lat);
         mag.bmod[static_cast<std::size_t>(col)] = config.magnetic->bmod2[x];
@@ -543,8 +562,8 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
       out.famiev_sec = &config.work->famiev_sec;
       DyndiagLatitude(*state, itp, itc, mag, lev0, lev1, lon0, lon1, lat,
                       config.work->qji_tn, &out);
-      // QJH_TOT = qamie+qwind（amieoutput.F:82-83 的局部分量，无晕区依赖，
-      // 本纬现算）。
+      // QJH_TOT = qamie+qwind (local component from amieoutput.F:82-83, no halo
+      // dependency; computed at this latitude).
       for (int i = lon0; i <= lon1; ++i) {
         for (int k = 1; k <= lev1; ++k) {
           config.work->qjh_tot_sec(k, i, lat) =
@@ -553,18 +572,20 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
         }
       }
     }
-    // amieoutput 的 FAC（amieoutput.F:24-80）：电流散度。先按 dyndiag_bndlatlon
-    // 交换四个电流场的晕区（读 lon±1、lat±1），再逐纬算 fwind/famie_sec。
-    // 极行后算（读本趟刚算好的内行），与 Fortran 的 lat0==1/lat1==nlat 分支同序。
+    // amieoutput FAC (amieoutput.F:24-80): current divergence. First exchange
+    // halos of the four current fields per dyndiag_bndlatlon (reads lon+-1, lat+-1),
+    // then compute fwind/famie_sec per latitude. Polar rows run afterward (reading
+    // interior rows just computed in this pass), matching Fortran's lat0==1/lat1==nlat branches.
     ExchangeHalo3d(grid, domain, config.ntask_lon, config.ntask_lat,
                    {&config.work->fwindu_sec, &config.work->fwindv_sec,
                     &config.work->famieu_sec, &config.work->famiev_sec});
-    // 注意：不要在这里加 PeriodicLons3d。Fortran 的 mp_bndlons_f3d 在全局
-    // 东西边用 dummy PROC_NULL（mpi.F:1777-1779，不做周期回绕），晕区保持
-    // 分配时的 0；C++ 的 Field 本来就是 0，口径一致。加了回绕反而与 Fortran
-    // 差出 3e-8（2026-10-28 实测，文件 lon 0 列）。已用 halo dump 双边确认：
-    // C++ 西晕区恒 0，Fortran 同位置亦 0（fort_halo.txt）——差值不在 halo，
-    // 锁定 top 层其余输入，见 §6.169b。
+    // Note: do NOT add PeriodicLons3d here. Fortran's mp_bndlons_f3d uses dummy
+    // PROC_NULL at the global east/west boundaries (mpi.F:1777-1779, no periodic
+    // wrap), so halos stay at their allocated 0; C++ Field is already 0, matching
+    // that behavior. Adding wrap-around causes a 3e-8 diff against Fortran
+    // (measured 2026-10-28, file lon 0 column). Confirmed on both sides via halo
+    // dump: C++ west halo is identically 0 and Fortran at the same position is 0
+    // (fort_halo.txt) -- diff is not in halo, isolated to remaining top-layer inputs; see §6.169b.
     config.work->fwind_sec.Fill(0.0);
     config.work->famie_sec.Fill(0.0);
     const double dlamda = config.constants->Dlamda();
@@ -586,9 +607,9 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
       fac.famieu_sec = &config.work->famieu_sec;
       fac.famiev_sec = &config.work->famiev_sec;
       fac.dipmag_col = &mag.dipmag;
-      // 极行提前返回，不读 sn；内行才需要 j±1 的正弦。公式与 cons.F:304-306
-      // 逐字对应（phi=(j+js-.5)*dphi，js=-nlat/2），不用 sin(Glat*dtr)——
-      // 后者结合顺序不同，差 1 ULP。
+      // Polar rows return early without reading sn; only interior rows need
+      // sin at j+-1. Formula matches cons.F:304-306 verbatim (phi=(j+js-.5)*dphi,
+      // js=-nlat/2) instead of sin(Glat*dtr), which differs by 1 ULP in operation order.
       if (lat > 1 && lat < nlat) {
         const int js = -(nlat / 2);
         fac.sn_jm1 = std::sin((lat - 1 + js - 0.5) * dphi);
@@ -612,9 +633,10 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
   }
   timing.Lap(&timing.qjoule);
 
-  // dt（dynamics.F:857）：解中性温度的三对角系统，写 tn/tn_nm 的 itc 层。它的
-  // filter_tn 与 swdot 的 filter_w 用同一套整圈经度收集（dynamics 层不碰 MPI，
-  // 从这里注入）。放在 settei 之后，qtotal 才齐。
+  // dt (dynamics.F:857): solves the neutral temperature tridiagonal system and
+  // writes tn/tn_nm at itc. Its filter_tn uses the same full-circle longitude
+  // gather as swdot's filter_w (dynamics layer does not touch MPI; injected here).
+  // Placed after settei so qtotal is complete.
   const GlobalRingFilter tn_filter =
       MakeGlobalRingFilter(*config.constants, grid, domain, config.ntask_lon);
   DynamicsStep step;
@@ -623,24 +645,27 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
       lon_max, config.day, config.work, state, tn_filter);
   timing.Lap(&timing.dt);
 
-  // glp 在 dldp 之前要交换 ztmp 的经度晕区（duv.F:647-649）。dynamics 层不碰
-  // MPI，所以在这里注入。ExchangeHalo3d 假定层的范围是 1..nlevp1、纬度带 ±2
-  // 晕区，下面这次调用正好满足。单进程时整圈经度都在本任务里，PressureGradient
-  // 自己就不会调这个回调。
+  // glp needs a longitude halo exchange on ztmp before dldp (duv.F:647-649).
+  // The dynamics layer does not touch MPI, so it is injected here. ExchangeHalo3d
+  // assumes level range 1..nlevp1 and latitude +-2 halos, which this call
+  // satisfies. On a single rank the full longitude circle is local, so
+  // PressureGradient skips invoking this callback.
   const ZtmpHaloExchanger halo = [&](Field<3>* ztmp) {
     ExchangeHalo3d(grid, domain, config.ntask_lon, config.ntask_lat, {ztmp});
-    // glp 的 mp_periodic_f3d：把周期列用内部列覆盖。这一步在 ntask_lon==1 时
-    // 也必须执行——dt 的三对角解不写周期列，ztmp 又直接读 tn_upd。
+    // glp's mp_periodic_f3d: overwrite periodic columns from interior columns. This
+    // must also run when ntask_lon==1 -- dt's tridiagonal solve does not write
+    // periodic columns, and ztmp reads tn_upd directly.
     PeriodicLons3d(grid, domain, config.ntask_lon, 1, grid.Nlevp1(),
                    domain.Lat0(), domain.Lat1(), ztmp);
   };
-  // duv 的离子拖曳：显式四项（duv.F:168-175）加进隐式矩阵的 lxx/lyy
-  // （duv.F:291-293）。lxx/lyy/lxy/lyx 由上面的 lamdas 给出，fe/fn 由上面的
-  // AdvanceOplus 给出（oplus.F:1153-1156 的场向拖曳 Fa∝diffj·sin(I)/xnmbar，来自
-  // O+ 的部分压梯度，E=0 时并不为 0）。ui/vi 直接取 State 的成员：
-  // ionvel.F:97-99 算的是纯 E×B/B² 漂移，式子里没有中性风项，所以 E=0 的降级
-  // 位形里 Fortran 的 ui/vi 本来就是 0，传 0 是等价的而不是缺项。
-  // filter_uv（duv.F:488-491）要整圈经度，同样从 composition 注入。
+  // duv ion drag: four explicit terms (duv.F:168-175) plus lxx/lyy in the
+  // implicit matrix (duv.F:291-293). lxx/lyy/lxy/lyx come from lamdas above, and
+  // fe/fn come from AdvanceOplus above (field-aligned drag Fa ~ diffj*sin(I)/xnmbar
+  // at oplus.F:1153-1156 from O+ partial pressure gradient; non-zero even when E=0).
+  // ui/vi come directly from State members: ionvel.F:97-99 computes pure ExB/B^2
+  // drift with no neutral-wind term, so in the E=0 fallback configuration
+  // Fortran's ui/vi are already 0, making passing 0 equivalent rather than missing.
+  // filter_uv (duv.F:488-491) needs the full longitude circle, also injected from composition.
   const GlobalRingFilter uv_filter =
       MakeGlobalRingFilter(*config.constants, grid, domain, config.ntask_lon);
   const IonDrag drag{&state->ui,  &state->vi,  &state->lxx, &state->lyy,
@@ -651,21 +676,24 @@ std::expected<DynamicsStep, std::string> AdvanceDynamics(
       config.day, &drag, config.work, state, halo, uv_filter);
   timing.Lap(&timing.duv);
 
-  // comp_o2o（dynamics.F:938-953）：装配主成分那条 3×3 隐式化学链的系数 fs，
-  // 逐纬度调用，排在本步的最后一件事上——comp（960）是它唯一的读者。
-  // 实参表的时间层是齐的：十二个带时间维的量全取 itp（dynamics.F:940-948），
-  // 连 elden 本步刚写过 itc 的 o2p 也是 itp；n2p/nplus/nop 是三维的模块量。
+  // comp_o2o (dynamics.F:938-953): assembles coefficients fs for the 3x3
+  // implicit major-species chemistry chain, called per latitude as the next-to-last
+  // task of the step -- comp (960) is its sole reader.
+  // Actual argument time levels align: all 12 time-dependent fields take itp
+  // (dynamics.F:940-948), even o2p whose itc was just written by elden; n2p/nplus/nop
+  // are 3D module arrays.
   for (int lat = lat0; lat <= lat1; ++lat) {
     CompO2O(*config.constants, *state, itp, *config.work, lev0, lev1, lon0,
             lon1, lat, config.o2o_fs);
   }
   timing.Lap(&timing.comp_o2o);
 
-  // comp（dynamics.F:960-978）：主成分 O2/O/He 的 3×3 块三对角联立解，是本步的
-  // 最后一段，也是 fs 的第一个读者。输入全取 itp，输出写 o2/o1/he 与它们的 *_nm
-  // 在 itc 的内部列（含周期列），晕区留给下一步的 advance.F:501-502。
-  // 从这里开始 O2/O1 有了生产者：接上之前台账上那两场「整场一步没推进」的
-  // 2.307e-1/9.925e-1 就是缺它的价钱（20 号文档 §6.20）。
+  // comp (dynamics.F:960-978): coupled 3x3 block-tridiagonal solve for major
+  // species O2/O/He; final stage of this step and first reader of fs. All inputs
+  // read itp; writes o2/o1/he and their *_nm at itc on interior columns
+  // (including periodic columns), leaving halos for the next step's advance.F:501-502.
+  // From here on O2/O1 have a producer: previously those two "unadvanced full
+  // fields" had errors of 2.307e-1/9.925e-1 in the ledger due to missing this (doc 20 §6.20).
   MajorSpeciesEnvironment major_env{
       config.constants,
       config.grid,

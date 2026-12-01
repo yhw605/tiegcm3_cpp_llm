@@ -5,9 +5,9 @@
 
 namespace tiegcm {
 
-// 与 trsolv.F 相同的 Thomas 消元。数组按 (k, i) 列主序，k 为层、i 为经度。
-// 只改经度内部点、层 k1..k2 上的 x。lon0==1 时从 3 起，东端到达 lon_max 时停在
-// lon_max-2。
+// Thomas elimination identical to trsolv.F. Arrays are column-major in (k, i), with k as level and i as longitude.
+// Updates x only at interior longitudes and levels k1..k2. Starts at 3 when lon0==1, and stops at lon_max-2
+// when the eastern end reaches lon_max.
 void SolveTridiagonal(std::span<const double> a, std::span<const double> b,
                       std::span<const double> c, std::span<const double> f,
                       std::span<double> x, int lev0, int lev1, int k1, int k2,

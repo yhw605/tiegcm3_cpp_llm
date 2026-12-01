@@ -1,16 +1,18 @@
-! cpp/fortran/apex.F90 —— C++ 重构侧自己维护的 apex 拷贝。
+! cpp/fortran/apex.F90 -- self-contained apex copy maintained on the C++ refactoring side.
 !
-! 原样取自 ../tiegcm/src/apex.F90（NCAR TIE-GCM，2013-04 B. Foster/NCAR-HAO 的
-! 重构版），只加了三处磁场系数注入口，其余一字未改：
-!   1. 模块数据 external_coefs / gb_ext / gv_ext；
-!   2. cofrm 开头一句 "已注入就直接用这份系数" 的分支（同时跳过它的
-!      1900<=date<=2035 区间检查与 stop）；
-!   3. apex_set_cofrm / apex_use_builtin_cofrm 两个入口。
-! 目的是让 C++ 侧的 IgrfTable（cpp/src/electrodynamics/igrf.cc）能把官方 IGRF
-! 系数文件灌进 apex 的坐标与场计算里，而 tiegcm/src 下的原版 Fortran 模型保持
-! 零改动。上游更新 apex.F90 时先原样覆盖本文件，再把这三处补丁重打——
+! Taken verbatim from ../tiegcm/src/apex.F90 (NCAR TIE-GCM, 2013-04 refactored version
+! by B. Foster/NCAR-HAO), with only three magnetic field coefficient injection hooks added
+! and nothing else modified:
+!   1. module data external_coefs / gb_ext / gv_ext;
+!   2. a branch at the start of cofrm to "use injected coefficients directly if present"
+!      (also skipping its 1900<=date<=2035 range check and stop);
+!   3. two entry points: apex_set_cofrm / apex_use_builtin_cofrm.
+! The purpose is to allow C++-side IgrfTable (cpp/src/electrodynamics/igrf.cc) to feed
+! official IGRF coefficient files into apex coordinate and field calculations while keeping
+! the original Fortran model under tiegcm/src completely untouched. When updating apex.F90
+! from upstream, overwrite this file verbatim first, then reapply these three patches --
 !   diff -u ../tiegcm/src/apex.F90 apex.F90
-! 应该只有上面这些行。详见 docs/zh/16-cpp第八步-apex后端.md。
+! should contain only the lines above.
 module apex
 !
 ! This software is part of the NCAR TIE-GCM.  Use is governed by the 
@@ -71,10 +73,11 @@ module apex
     gb, & ! Coefficients for magnetic field calculation
     gv    ! Coefficients for magnetic potential calculation
 !
-! external_coefs/gb_ext/gv_ext：由调用方（C++ 重写的 IGRF 模块）从官方系数文件
-! 算好后注入。置位后 cofrm 直接返回这份系数，不再查本文件写死的 IGRF 表，也
-! 不再做 1900<=date<=2035 的区间检查（适用区间由供数方判断）。不调用
-! apex_set_cofrm 时本模块行为与原来完全一致。
+! external_coefs/gb_ext/gv_ext: computed from official coefficient files and injected
+! by the caller (C++ rewritten IGRF module). When set, cofrm returns these coefficients
+! directly without looking up the hardcoded IGRF table in this file or checking
+! 1900<=date<=2035 (valid range is checked by the provider). Without calling
+! apex_set_cofrm, this module behaves identically to the original.
   logical :: external_coefs = .false.
   real,dimension(ncoef) :: gb_ext, gv_ext
 !
@@ -1906,7 +1909,7 @@ subroutine cofrm(date)
   real,save :: g1(n1,ncn1), g2(n2,ncn2), gh(ngh)
   real,parameter :: alt = 0.
 
-! 调用方已注入系数就直接用，不查下面写死的表（见模块头 external_coefs 说明）：
+! Use externally injected coefficients directly without consulting the hardcoded table below (see module header note on external_coefs):
   if (external_coefs) then
     gb = gb_ext
     gv = gv_ext
@@ -2585,8 +2588,8 @@ end subroutine cofrm
 !-----------------------------------------------------------------------
 subroutine apex_set_cofrm(gbin, gvbin, ncoef_in)
 !
-! 注入外部算好的 gb/gv，之后的 cofrm 调用直接用这份系数。
-! 数组短于 ncoef 的部分补零（即高于该世代可用的阶取 0）。
+! Inject externally computed gb/gv so subsequent cofrm calls use these coefficients directly.
+! Elements beyond the array length up to ncoef are zero-padded (i.e., degrees higher than available for that epoch are 0).
 !
 ! Args:
   real,intent(in) :: gbin(:), gvbin(:)
@@ -2608,7 +2611,7 @@ end subroutine apex_set_cofrm
 !-----------------------------------------------------------------------
 subroutine apex_use_builtin_cofrm()
 !
-! 取消注入，恢复本文件写死的 IGRF 表（Fortran 原版行为）。
+! Clear injection and restore the hardcoded IGRF table in this file (original Fortran behavior).
 !
   external_coefs = .false.
 

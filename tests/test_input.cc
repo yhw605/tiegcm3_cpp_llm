@@ -1,6 +1,7 @@
-// Input 的两个可选段：physics 是五个过程开关（缺一个就拒），ionosphere 是
-// O+ 推进与碰撞因子的八个数值参数（逐键可省，每键自己按 input.F 的默认）。
-// 这一段只测解析，不测任何物理效果。
+// Two optional sections of Input: `physics` contains five process switches
+// (missing any one is rejected), and `ionosphere` contains eight numeric
+// parameters for O+ transport and collision factors (each key is optional and
+// defaults per input.F). This suite tests parsing only, not physics behavior.
 #include <gtest/gtest.h>
 
 #include <cstddef>
@@ -21,8 +22,9 @@ using tiegcm::IonosphereSpec;
 using tiegcm::PhysicsSpec;
 using tiegcm::testing::ScratchDir;
 
-// 一份能通过全部校验的最小配置。physics_block 原样插在 forcing 之后，传空串
-// 就是「整段省略」；forcing_extra 插在 forcing 对象的最前面。
+// Minimal valid configuration passing all checks. `physics_block` is inserted
+// verbatim after `forcing` (pass empty string to omit the entire section);
+// `forcing_extra` is prepended inside the `forcing` object.
 std::string Config(const std::string& physics_block,
                    const std::string& forcing_extra = "") {
   return R"json({
@@ -63,7 +65,7 @@ std::expected<Input, std::string> Load(const std::string& physics_block,
   return input;
 }
 
-// 五个开关的名字与 Fortran 默认值（input.F:304-317、532-534、699-707）。
+// Names and Fortran defaults of the five switches (input.F:304-317, 532-534, 699-707).
 const std::vector<std::pair<const char*, const char*>>& Switches() {
   static const std::vector<std::pair<const char*, const char*>> all = {
       {"dynamo", "true"},
@@ -179,8 +181,9 @@ TEST(InputPhysics, UnknownKeyIsRejected) {
       << input.error();
 }
 
-// calc_helium 从 forcing 搬到了 physics：留在 forcing 里必须被当作未知键拒掉，
-// 否则同一开关有两个来源、谁覆盖谁说不清。
+// `calc_helium` moved from `forcing` to `physics`: leaving it in `forcing` must
+// be rejected as an unknown key, otherwise the same switch would have two
+// ambiguous sources.
 TEST(InputPhysics, CalcHeliumIsNoLongerAForcingKey) {
   const std::filesystem::path path = ScratchDir() / "physics_forcing.json";
   {
@@ -195,8 +198,9 @@ TEST(InputPhysics, CalcHeliumIsNoLongerAForcingKey) {
 }
 
 // ---------------------------------------------------------------------------
-// ionosphere 段：oplus（WP3-4a）的数值参数。与 physics 的关键区别是**逐键**可省
-//——Fortran 的每个 namelist 键都有自己的默认，只给一个不能把其余的清成 0。
+// `ionosphere` section: numeric parameters for oplus (WP3-4a). The key
+// difference from `physics` is **per-key** optionality — each Fortran namelist
+// key has its own default, so specifying one must not zero out the others.
 // ---------------------------------------------------------------------------
 
 std::string IonoBlock(const std::string& keys) {
@@ -208,15 +212,16 @@ TEST(InputIonosphere, DefaultsMatchFortranNamelist) {
   ASSERT_TRUE(input.has_value()) << input.error();
   const IonosphereSpec expected;
   EXPECT_DOUBLE_EQ(input->ionosphere.colfac, expected.colfac);
-  // input.F:618-620 的 colfac 默认 1.5；其余七键按 input.F:630-683 全为「关」。
+  // colfac defaults to 1.5 at input.F:618-620; the other seven keys default to
+  // "off" per input.F:630-683.
   EXPECT_DOUBLE_EQ(input->ionosphere.colfac, 1.5);
   EXPECT_DOUBLE_EQ(input->ionosphere.opdiffcap, 0.0);
   EXPECT_DOUBLE_EQ(input->ionosphere.opdiffrate, 0.0);
   EXPECT_DOUBLE_EQ(input->ionosphere.opfloor, 0.0);
   EXPECT_DOUBLE_EQ(input->ionosphere.oprate, 0.0);
   EXPECT_DOUBLE_EQ(input->ionosphere.oplatwidth, 0.0);
-  // 两个过渡高度在 Fortran 里是 spval 哨兵，不是 0：oplus.F:391/1026 的开关
-  // 条件靠的就是「没给」与「给了个 0」的区别。
+  // Both transition levels use the spval sentinel in Fortran, not 0: the
+  // switch conditions at oplus.F:391/1026 distinguish "omitted" from "0 given".
   EXPECT_FALSE(input->ionosphere.opdifflev.has_value());
   EXPECT_FALSE(input->ionosphere.oplev.has_value());
 }
@@ -240,8 +245,10 @@ TEST(InputIonosphere, AllKeysAreRead) {
   EXPECT_DOUBLE_EQ(input->ionosphere.oplatwidth, 10.0);
 }
 
-// 只给 colfac 时其余七键必须还是默认，而不是被清零或报错。这条是「逐键默认」
-// 与 physics「五键齐全」的分水岭：如果实现照抄 physics 的写法，缺键会被拒。
+// Providing only one key must keep the other seven at their defaults rather
+// than zeroing or rejecting them. This separates per-key defaults from
+// `physics`'s all-five-required rule: copying the `physics` pattern would
+// reject missing keys.
 TEST(InputIonosphere, SingleKeyKeepsTheOthersAtTheirDefaults) {
   auto input =
       Load(IonoBlock(R"json("opfloor": 5.0e2)json"), "iono_partial.json");
@@ -269,8 +276,9 @@ TEST(InputIonosphere, WrongTypeIsRejected) {
   EXPECT_NE(input.error().find("colfac"), std::string::npos) << input.error();
 }
 
-// colfac 是碰撞频率的乘子（lamdas.F:163、oplus.F:371），0 或负数会把 O+~O 的
-// 共振碰撞项抹掉或反号。Fortran 不校验，但配置层不许静默接受。
+// `colfac` multiplies the collision frequency (lamdas.F:163, oplus.F:371);
+// 0 or negative values would wipe out or invert the O+~O resonant collision
+// term. Fortran does not validate it, but the config layer must not accept it silently.
 std::string BoundaryConfig(const std::string& boundary, double dlat) {
   return std::string(R"json({
   "label": "input_boundary",
@@ -405,12 +413,12 @@ TEST(InputTide, ZeroTideIsReadAndNonzeroIsRejected) {
   EXPECT_EQ(zero->tide2[0], 0.0);
   EXPECT_EQ(zero->tide2[1], 0.0);
 
-  // Hough 下边界已接（§7-35）：非零振幅合法进配置。
+  // Hough lower boundary is wired (§7-35): non-zero amplitudes are valid.
   auto nonzero = Load("\n  \"tide2\": [1.0, 0.0],", "input_tide_nonzero.json");
   ASSERT_TRUE(nonzero.has_value()) << nonzero.error();
   EXPECT_EQ(nonzero->tide2[0], 1.0);
 
-  // 振幅为负拒绝（input.F 判 `< 0.`；零允许）。
+  // Reject negative amplitudes (input.F checks `< 0.`; zero is allowed).
   auto negamp = Load("\n  \"tide2\": [-1.0, 0.0],", "input_tide_negamp.json");
   ASSERT_FALSE(negamp.has_value());
 
@@ -419,7 +427,7 @@ TEST(InputTide, ZeroTideIsReadAndNonzeroIsRejected) {
 }
 
 TEST(InputDuff, DefaultsToFalseAndAcceptsTrue) {
-  // 缺省 false（input.F:326），显式 true 进配置。
+  // Defaults to false (input.F:326); explicit true is accepted.
   auto absent = Load("", "input_duff_absent.json");
   ASSERT_TRUE(absent.has_value()) << absent.error();
   EXPECT_FALSE(absent->duff);
@@ -443,7 +451,7 @@ TEST(InputIonosphere, NonPositiveColfacIsRejected) {
 }
 
 TEST(InputSecondary, SechNbyteDefaultsToFourAcceptsEightRejectsOther) {
-  // 缺省 4（input.F:1536），与 Fortran 的 WriteSecondaryFrame(float32) 对应。
+  // Defaults to 4 (input.F:1536), matching Fortran's WriteSecondaryFrame(float32).
   {
     const std::filesystem::path path = ScratchDir() / "sech_nbyte_absent.json";
     {
@@ -484,7 +492,7 @@ TEST(InputSecondary, SechNbyteDefaultsToFourAcceptsEightRejectsOther) {
 }
 
 TEST(InputSecondary, MultipleWindowsParseAndValidate) {
-  // 两窗：[81 3:00-6:00]/3h 与 [81 12:00-82 0:00]/3h，中间是空隙。
+  // Two windows: [81 3:00-6:00]/3h and [81 12:00-82 0:00]/3h, with a gap in between.
   auto with_starts = [](const std::string& starts, const std::string& stops,
                         const std::string& intervals) {
     std::string json = Config("");
@@ -515,16 +523,17 @@ TEST(InputSecondary, MultipleWindowsParseAndValidate) {
     const ModelTime expect_stop{82, 0, 0, 0};
     EXPECT_EQ(ok->secondary.series[0].start.Seconds(), expect_start.Seconds());
     EXPECT_EQ(ok->secondary.series[1].stop.Seconds(), expect_stop.Seconds());
-    // nstep 取自主历史（单窗 2880 步），与次历史窗无关。
+    // `nstep` comes from the primary history (2880 steps for a single window),
+    // independent of secondary windows.
     EXPECT_EQ(ok->nstep, 2880);
   }
-  // 组数不一致拒收（Fortran input.F:1023-1029 同口径）。
+  // Reject mismatched array lengths (matches Fortran input.F:1023-1029).
   {
     auto bad = with_starts("[[81, 3, 0, 0], [81, 12, 0, 0]]",
                            "[[82, 0, 0, 0]]", "[[0, 3, 0, 0]]");
     ASSERT_FALSE(bad.has_value()) << "组数不一致竟然被接受";
   }
-  // 重叠拒收，首尾相接放行。
+  // Reject overlapping windows; allow abutting windows.
   {
     auto overlap = with_starts("[[81, 3, 0, 0], [81, 5, 0, 0]]",
                                "[[81, 6, 0, 0], [82, 0, 0, 0]]",
@@ -535,7 +544,7 @@ TEST(InputSecondary, MultipleWindowsParseAndValidate) {
                              "[[0, 3, 0, 0], [0, 3, 0, 0]]");
     ASSERT_TRUE(touch.has_value()) << touch.error();
   }
-  // 起点不对齐步长拒收（Fortran input.F:899-904 同口径）。
+  // Reject start times not aligned to the step size (matches Fortran input.F:899-904).
   {
     auto skew = with_starts("[[81, 3, 0, 15], [81, 12, 0, 0]]",
                             "[[81, 6, 0, 0], [82, 0, 0, 0]]",
@@ -545,7 +554,7 @@ TEST(InputSecondary, MultipleWindowsParseAndValidate) {
 }
 
 TEST(InputEnforceN2, DefaultsToFalseAndAcceptsTrue) {
-  // 缺省 false（input.F:321）；physics 段里可选。
+  // Defaults to false (input.F:321); optional in `physics`.
   auto absent = Load("", "input_enforcen2_absent.json");
   ASSERT_TRUE(absent.has_value()) << absent.error();
   EXPECT_FALSE(absent->physics.enforce_n2);
@@ -565,7 +574,7 @@ TEST(InputEnforceN2, DefaultsToFalseAndAcceptsTrue) {
 }
 
 TEST(InputJoulefac, DefaultsToOnePointFiveAndAcceptsOverride) {
-  // 缺省 1.5（input.F:623-626 的 namelist 默认）。
+  // Defaults to 1.5 (namelist default at input.F:623-626).
   auto absent = Load("", "input_joulefac_absent.json", "");
   ASSERT_TRUE(absent.has_value()) << absent.error();
   EXPECT_DOUBLE_EQ(absent->forcing.joulefac, 1.5);
@@ -575,7 +584,7 @@ TEST(InputJoulefac, DefaultsToOnePointFiveAndAcceptsOverride) {
 }
 
 TEST(InputTide3m3, MissingOrZeroIsAcceptedButPositiveIsRejected) {
-  // Fortran input.F:521-523：任何分量 >0 直接 shutdown；缺省/零照常跑。
+  // Fortran input.F:521-523: any component > 0 triggers shutdown; omitted/zero runs normally.
   auto absent = Load("", "input_tide3m3_absent.json");
   ASSERT_TRUE(absent.has_value()) << absent.error();
   auto zero = Load("\n  \"tide3m3\": [0, 0],", "input_tide3m3_zero.json");
@@ -585,7 +594,8 @@ TEST(InputTide3m3, MissingOrZeroIsAcceptedButPositiveIsRejected) {
 }
 
 TEST(InputHpssPath, DefaultsToEmptyAndAcceptsDirectory) {
-  // 缺省空=不建脚本（input.F:271）；给了就原样存，0 号秩建脚本时用。
+  // Defaults to empty = do not generate script (input.F:271); if given, stored
+  // verbatim for rank 0 to use when generating the script.
   auto absent = Load("", "input_hpss_absent.json");
   ASSERT_TRUE(absent.has_value()) << absent.error();
   EXPECT_TRUE(absent->hpss_path.empty());

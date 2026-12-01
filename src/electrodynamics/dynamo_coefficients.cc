@@ -8,9 +8,9 @@ namespace {
 
 constexpr double kPiDyn = 3.14159265358979312;  // cons.F pi_dyn
 
-// 周期经度列映射（1-based i → zigm_glb 的 0-based 列）。htrpex 直接拷贝
-// i=1..nmlon0，再周期延拓 wkarray(0)=wkarray(nmlon0-1)、wkarray(nmlon0+1)=wkarray(2)。
-// 9 点模板只访问 i-1..i+1（i=1..nmlon0），即 0..nmlon0+1。
+// Periodic longitude column mapping (1-based i -> 0-based column of zigm_glb). htrpex copies
+// i=1..nmlon0 directly, then periodically extends wkarray(0)=wkarray(nmlon0-1), wkarray(nmlon0+1)=wkarray(2).
+// The 9-point stencil only accesses i-1..i+1 (i=1..nmlon0), i.e. 0..nmlon0+1.
 inline int Col0(int i, int nmlon0) {
   if (i == 0)
     return nmlon0 -
@@ -33,18 +33,15 @@ std::vector<double> Colath(const MagneticGrid& grid, const double sunlon_rad,
   const double rtd = 180.0 / pi;
   const double dtr = pi / 180.0;
 
-  // 非 GAMERA、非 AMIE（colath.F:54-59）：crit(1)=clamp(0.5*(theta0N+S)*rtd+5,15,30)。
-  // AMIE 在 aurora_cons 里把 crit 写成 35° 和 40°。
-  // GAMERA（colath.F:32-43）用极光共纬：crit1=max(aurllb+5,15)，crit2=crit1+10°。
+  // Non-GAMERA (colath.F:54-59): unconditionally overwrites crit(1:2) after
+  // aurora_cons (even when iamie > 0): crit1 = clamp(0.5*(theta0_n+theta0_s)*rtd+5, 15, 30).
+  // GAMERA (colath.F:32-43) uses auroral colatitude: crit1=max(aurllb+5,15), crit2=crit1+10.
   double crit1 = 0.0;
   double crit2 = 0.0;
   if (oval.gamera_crit) {
     const double crit1deg = std::max(oval.aurllb_n_deg, oval.aurllb_s_deg);
     crit1 = std::max(crit1deg + 5.0, 15.0) * dtr;
     crit2 = crit1 + 10.0 * dtr;
-  } else if (oval.amie_crit) {
-    crit1 = 35.0 * dtr;
-    crit2 = 40.0 * dtr;
   } else {
     double crit1deg =
         std::max(15.0, 0.5 * (oval.theta0_n + oval.theta0_s) * rtd + 5.0);
@@ -101,13 +98,13 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
   const double dlatm = kPiDyn / (nmlat - 1);
   const double dlonm = 2.0 * kPiDyn / nmlon;
 
-  // 全局场的可变副本（预处理就地修改）。行主序 [(jj)*nmlonp1 + (i-1)]，1-based jj。
+  // Mutable copies of global fields (modified in-place during preprocessing). Row-major [(jj)*nmlonp1 + (i-1)], 1-based jj.
   std::vector<double> z11 = in.zigm11_glb;
   std::vector<double> z22 = in.zigm22_glb;
   std::vector<double> zc = in.zigmc_glb;
   std::vector<double> z2 = in.zigm2_glb;
 
-  // cs(j) 1-based j=1..nmlat0（stencils:3014-3016）。
+  // cs(j) 1-based j=1..nmlat0 (stencils:3014-3016).
   std::vector<double> cs(nmlat0);
   for (int j = 1; j <= nmlat0; ++j) {
     cs[j - 1] = std::cos(kPiDyn / 2.0 - (nmlat0 - j) * dlatm);
@@ -118,11 +115,11 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
         v[static_cast<std::size_t>(jj - 1) * nmlonp1 + (i - 1)]);
   };
 
-  // zigm 预处理（stencils:3021-3062）：北半球行 jj 缩放，南半球行 jjj 折叠镜像。
+  // zigm preprocessing (stencils:3021-3062): scale northern hemisphere rows jj, fold/mirror southern hemisphere rows jjj.
   const int j0off = nmlat0 - nmlath;  // = 0
   for (int j = 1; j <= nmlath; ++j) {
-    const int jj = nmlath + j - 1;   // 1-based 北：49..97
-    const int jjj = nmlath - j + 1;  // 1-based 南：49..1
+    const int jj = nmlath + j - 1;   // 1-based north: 49..97
+    const int jjj = nmlath - j + 1;  // 1-based south: 49..1
     const double csj = cs[j0off + j - 1];
     for (int i = 1; i <= nmlonp1; ++i) {
       const double zc_old = Z(zc, i, jj);
@@ -147,7 +144,7 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
     Z(z11, i, nmlat) = 0.0;
   }
 
-  // c（修正模板，10 槽）与 cofum（未修改，9 槽），均最细网格 nmlon0×nmlat0。
+  // c (modified stencil, 10 slots) and cofum (unmodified, 9 slots), both on finest grid nmlon0 x nmlat0.
   std::vector<double> c(static_cast<std::size_t>(nmlon0) * nmlat0 * 10, 0.0);
   std::vector<double> cofum(static_cast<std::size_t>(nmlon0) * nmlat0 * 9, 0.0);
   auto C = [&](int i, int j, int n) -> double& {
@@ -159,17 +156,17 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
                  (n - 1)];
   };
 
-  // htrpex 的 wkarray(i,j)=sym*coeff(i,nmlat0-j+1)，coeff=zigm_glb 行 1..nmlat0。
+  // htrpex's wkarray(i,j)=sym*coeff(i,nmlat0-j+1), coeff=zigm_glb rows 1..nmlat0.
   auto make_wk = [&](const std::vector<double>& z, double sym) {
     return [&, z, sym](int i, int j) {
-      const int row0 = (nmlat0 - j + 1) - 1;  // 0-based 行 = nmlat0-j
+      const int row0 = (nmlat0 - j + 1) - 1;  // 0-based row = nmlat0-j
       return sym *
              z[static_cast<std::size_t>(row0) * nmlonp1 + Col0(i, nmlon0)];
     };
   };
 
-  // cnmmod 最细网格（nint=1, i0=j0=0）。同时累加修正 c 与未修改 cofum。
-  // 调用顺序与 stencils 一致：ncoef=1(z11,sym=1), 4(z22,sym=1), 2(zc,sym=-1), 3(z2,sym=-1)。
+  // cnmmod finest grid (nint=1, i0=j0=0). Accumulates both modified c and unmodified cofum.
+  // Call order matches stencils: ncoef=1(z11,sym=1), 4(z22,sym=1), 2(zc,sym=-1), 3(z2,sym=-1).
   const int nlat = nmlat0;
   const int nlon = nmlon0;
 
@@ -202,7 +199,7 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
         CF(i, j, 9) -= 0.5 * (ws + 2.0 * wc + wn);
       }
     }
-    for (int i = 1; i <= nlon; ++i) {  // 低纬边界 j=1
+    for (int i = 1; i <= nlon; ++i) {  // low-latitude boundary j=1
       const double wc = wk(i, 1), wn = wk(i, 2);
       C(i, 1, 3) += 0.5 * (wc + wn);
       C(i, 1, 9) -= 0.5 * (wc + wn);
@@ -261,7 +258,7 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
         C(i, j, 9) -= 2.0 * w3;
       }
     }
-    for (int i = 1; i <= nlon; ++i) {  // 低纬边界 j=1
+    for (int i = 1; i <= nlon; ++i) {  // low-latitude boundary j=1
       const double wc = wk(i, 1), wn = wk(i, 2);
       C(i, 1, 2) += 0.5 * (wc + wn);
       C(i, 1, 4) -= 0.5 * (wc + wn);
@@ -279,7 +276,7 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
     }
   }
 
-  // RHS 插入 c 槽 10（stencils:3106-3112）。jj = nmlath-nmlat0+j = j。
+  // Insert RHS into slot 10 of c (stencils:3106-3112). jj = nmlath-nmlat0+j = j.
   for (int j = 1; j <= nmlat0; ++j) {
     for (int i = 1; i <= nmlon0; ++i) {
       C(i, j, 10) =
@@ -288,7 +285,7 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
   }
   C(nmlonp1, 1, 10) = C(1, 1, 10);
 
-  // edges（stencils:3115,3120）：极行 slots1-8=0、slot9=1（c 与 cofum）。
+  // edges (stencils:3115,3120): pole row slots 1-8=0, slot 9=1 (both c and cofum).
   for (int i = 1; i <= nmlon0; ++i) {
     for (int n = 1; n <= 8; ++n) {
       C(i, nmlat0, n) = 0.0;
@@ -298,7 +295,7 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
     CF(i, nmlat0, 9) = 1.0;
   }
 
-  // divide（stencils:3123,3128）：slots1-9 除以 cs(j)（j=1..nlat-1，极行不除）。
+  // divide (stencils:3123,3128): divide slots 1-9 by cs(j) (j=1..nlat-1, pole row excluded).
   for (int n = 1; n <= 9; ++n) {
     for (int j = 1; j <= nmlat0 - 1; ++j) {
       for (int i = 1; i <= nmlon0; ++i) {
@@ -308,15 +305,15 @@ std::expected<DynamoCoeffOutput, std::string> AssembleDynamoCoefficients(
     }
   }
 
-  // 极点 rhs=1（stencils:3131-3133）。
+  // Pole rhs=1 (stencils:3131-3133).
   for (int i = 1; i <= nmlon0; ++i) C(i, nmlat0, 10) = 1.0;
 
-  // pfrac（colath）+ phihm 切片（列 nmlat0..nmlat = 赤道→北极）。
+  // pfrac (colath) + phihm slice (rows nmlat0..nmlat = equator -> north pole).
   const std::vector<double> pfrac = Colath(grid, sunlon_rad, oval);
   const double fac2 =
       std::pow(dlatm / (10.0 * dtr), 2);  // (dlatm/(10*dtr))^2, nint=1
 
-  // stenmd（stencils:3172 → stenmd, nint=1）：先改 rhs（用 pre-modification c9），再改模板。
+  // stenmd (stencils:3172 -> stenmd, nint=1): update rhs first (using pre-modification c9), then modify stencil.
   for (int j = 1; j <= nmlat0; ++j) {
     for (int i = 1; i <= nmlon0; ++i) {
       const double pf =

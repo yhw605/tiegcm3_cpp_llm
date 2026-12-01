@@ -1,13 +1,16 @@
-// minor（minor.F:2-619 加 filter_minor 621-702）的单测（WP4-1）。内核与 Fortran
-// 的逐点对拍在 test_fortran_reference 的 N2D 那一档；这里管对拍抓不到的东西：
-// 三个驱动（prod、lbc 的 C、ubc）各自是不是真的活着、齐次系统是否恰好落到密度
-// 下限、解对产生的线性、时间平滑的权重，以及「读 itp、只写 itc 的自己那一份」
-// 这条时间层与写入范围的红线。
+// Unit tests for minor (minor.F:2-619 plus filter_minor 621-702) (WP4-1).
+// Point-by-point comparison against Fortran lives in the N2D case of
+// test_fortran_reference; this file covers invariants that direct comparison
+// misses: whether all three drives (prod, lbc C, ubc) are genuinely live,
+// whether a homogeneous system hits the exact density floor, linearity of the
+// solution in production, time-smoothing weights, and the time-level/write-range
+// contract ("read itp, write only own slice of itc").
 //
-// 网格是 test_oplus 那套 5°×5°×0.5 的粗网格。minor 跨纬度带（平流要 i±2/lat±2，
-// 周期列与晕区交换要整圈），所以这个二进制走 MPI main，np=1 与 np=16 都登记；
-// np=1 时那两个交换都是空操作，但断言按本任务的 lon0..lon1/lat0..lat1 写，两档
-// 同一套判据。
+// Uses the coarse 5°x5°x0.5 grid from test_oplus. Since minor spans latitude
+// bands (advection needs i±2/lat±2; periodic columns and halo exchange span the
+// full ring), this binary uses MPI main and is registered for both np=1 and
+// np=16; under np=1 both exchanges are no-ops, while assertions use the local
+// task's lon0..lon1/lat0..lat1 so the same criteria apply in both modes.
 #include <gtest/gtest.h>
 #include <mpi.h>
 
@@ -40,12 +43,12 @@ using tiegcm::MinorSpeciesData;
 using tiegcm::State;
 using tiegcm::ThermalWorkspace;
 
-// 不可能的物理值，用来标记「这里不该被写过」。
+// Physically impossible sentinel value used to mark "must not be written".
 constexpr double kSentinel = 1.0e99;
-// minor.F:82 的 density floor。零驱动的位形里每个点都该恰好落到这里。
+// Density floor from minor.F:82. Zero-drive cases must land here exactly.
 constexpr double kSmall = 1.0e-12;
 
-// 界面温度与 tn 一致，diff_fac/thdiff 都落在物理量级上。
+// Interface temperature matches tn so diff_fac/thdiff stay at physical scale.
 constexpr double kTn = 500.0;
 constexpr double kMbar = 29.0;
 constexpr double kXnmbar = 1.0e11;
@@ -98,9 +101,11 @@ class MinorTest : public ::testing::Test {
     scratch_ = std::make_unique<MinorScratch>(grid_, lon0_, lon1_, lat0_, lat1_);
   }
 
-  // 主成分、温度、风与两个时间层的物种铺成「什么都不驱动」的位形：物种在 itp 是
-  // 0，晕区也是 0（平流与四阶差分会读它们），风与 omega 两个时间层都是 0。
-  // itc 层的物种留给内核写，测试自己先按需要涂哨兵。
+  // Populate major species, temperature, and winds across both time levels in a
+  // "zero-drive" configuration: species is 0 at itp and in halos (advection and
+  // 4th-order differences read them), and wind/omega are 0 at both time levels.
+  // The itc level of species is left for the kernel to write; tests poison it
+  // with sentinels beforehand as needed.
   void FillQuietBase() {
     for (int t = 0; t < 2; ++t) {
       for (int j = lat0_ - 2; j <= lat1_ + 2; ++j) {
@@ -125,8 +130,8 @@ class MinorTest : public ::testing::Test {
     work_->tlbc.Fill(kTn);
   }
 
-  // 三个驱动：逐点产生、下边界的 C（A=0、B=1，所以它等价于 ψ(-1/2)=-C）、顶层的
-  // 零通量值 ubc。
+  // Three drives: pointwise production, lower-boundary C (A=0, B=1, so this is
+  // equivalent to ψ(-1/2)=-C), and top zero-flux value ubc.
   void SetDrives(const double prod, const double lbc_c, const double ubc) {
     data_->prod.Fill(prod);
     data_->loss.Fill(0.0);
@@ -141,7 +146,8 @@ class MinorTest : public ::testing::Test {
   }
 
   [[nodiscard]] MinorEnvironment Env() const {
-    // 合成网格没有历法，day 取法定值 81（eddy_dif=0 时各天逐位相同）。
+    // Synthetic grid has no calendar; day uses nominal value 81 (bit-identical
+    // across days when eddy_dif=0).
     return {
         constants_.get(),
         &grid_,
@@ -159,8 +165,8 @@ class MinorTest : public ::testing::Test {
                          &state_->n2d, &state_->n2d_nm, state_.get());
   }
 
-  // 把本任务写入范围内的 itc 层抄进一个向量（n2d 与 n2d_nm 交错），用于两次运行
-  // 之间的整体比较。
+  // Copy this task's writable itc slice into a vector (interleaving n2d and
+  // n2d_nm) for whole-field comparison between two runs.
   [[nodiscard]] std::vector<double> Snapshot() const {
     std::vector<double> out;
     for (int j = lat0_; j <= lat1_; ++j) {
@@ -174,7 +180,7 @@ class MinorTest : public ::testing::Test {
     return out;
   }
 
-  // itc 层涂哨兵，准备判「哪里被写过」。
+  // Poison the itc level with sentinels to detect where writes occurred.
   void PoisonItc() {
     for (int j = lat0_ - 2; j <= lat1_ + 2; ++j) {
       for (int i = lon0_ - 2; i <= lon1_ + 2; ++i) {
@@ -202,10 +208,12 @@ class MinorTest : public ::testing::Test {
   int nlev_ = 1;
 };
 
-// 三个驱动全零、物种与 n-1 层也全零 ⇒ 右端恒等于 0 ⇒ 解恒等于 0，最后被
-// minor.F:580 那道「密度必须为正」钳到 1e-12。这一个断言同时钉住了四件事：系数
-// 装配里没有漏掉的加性常数、hadvec/smooth 在常场下确实是 0、钳位用的是 1e-12
-// 而不是别的数、以及三对角解本身自洽（任何一处 0/0 都会变成 NaN 而不是 1e-12）。
+// All three drives zero and both species and n-1 level zero => RHS is
+// identically 0 => solution is identically 0, clamped at the end to 1e-12 by
+// minor.F:580 ("density must be positive"). This single assertion pins down
+// four things: no stray additive constant in coefficient assembly, hadvec/smooth
+// vanish on a constant field, the floor is 1e-12 rather than another number, and
+// the tridiagonal solve is self-consistent (any 0/0 would produce NaN instead).
 TEST_F(MinorTest, NothingDrivingItFloorsEveryPoint) {
   FillQuietBase();
   SetDrives(0.0, 0.0, 0.0);
@@ -223,9 +231,11 @@ TEST_F(MinorTest, NothingDrivingItFloorsEveryPoint) {
   }
 }
 
-// 写入范围：只有 itc、只有本任务的 lon0..lon1（含属于本任务的周期列）、只有
-// lat0..lat1。纬度晕区两圈不碰——FillHalos 会在步末重填它们，这里写进去就是和
-// 分解抢所有权。同时 itc 里躺着哨兵而结果仍然干净，也证明内核不读自己那一层。
+// Write scope: only itc, only this task's lon0..lon1 (including periodic
+// columns owned by this task), and only lat0..lat1. The two latitude halo rings
+// must remain untouched -- FillHalos refills them at end-of-step, so writing
+// there would race on decomposition ownership. Leaving sentinels in itc while
+// getting clean output also proves the kernel does not read its output level.
 TEST_F(MinorTest, WritesOnlyItcInsideItsOwnColumns) {
   FillQuietBase();
   SetDrives(0.0, 0.0, 0.0);
@@ -239,8 +249,8 @@ TEST_F(MinorTest, WritesOnlyItcInsideItsOwnColumns) {
     for (int i = lon0_ - 2; i <= lon1_ + 2; ++i) {
       const bool inside_lon = (i >= lon0_ && i <= lon1_);
       for (int k = 1; k <= nlev_; ++k) {
-        // 读的是 itp，写的是 itc。itp 在 SetUp 里是 0，而任何写入都会把它推到
-        // 1e-12 以上，所以「还是 0」就足以证明它没被写过。
+        // itp is read and itc is written. itp starts at 0 in SetUp, and any
+        // write would push it >= 1e-12, so staying 0 proves it was never written.
         EXPECT_DOUBLE_EQ(state_->n2d(k, i, j, itp), 0.0)
             << "minor 改了物种的 itp @k=" << k << " i=" << i << " j=" << j;
         EXPECT_DOUBLE_EQ(state_->n2d_nm(k, i, j, itp), 0.0)
@@ -260,14 +270,17 @@ TEST_F(MinorTest, WritesOnlyItcInsideItsOwnColumns) {
       }
     }
   }
-  // 周期列不单独判：np=1 时它们落在 lon0..lon1 里，上面已经逐个判过；np>1 时
-  // 只有最西与最东两个任务动手，那一份对照在 test_temperature 的 np16 入口与
-  // Fortran 单步对拍里做。
+  // Periodic columns are not checked separately: under np=1 they fall inside
+  // lon0..lon1 and are checked above; under np>1 only the westernmost and
+  // easternmost tasks update them, which is covered by test_temperature's np16
+  // entry and the Fortran single-step comparison.
 }
 
-// 解对产生是线性的：系数 p/q/r 只由主成分、温度、mbar/barm 与 omega 决定，不含
-// 物种本身，所以右端乘 2 解就乘 2（Fortran 的 minor 也正是这个形状）。这一条把
-// 「产生被塞进了系数里」这类错误钉住，也顺手证明 ubc 那一行是纯加性的。
+// Linearity in production: coefficients p/q/r depend only on major species,
+// temperature, mbar/barm, and omega, not on the minor species itself, so
+// doubling RHS doubles the solution (matching Fortran minor). This catches bugs
+// like folding production into coefficients, and also shows ubc is purely
+// additive.
 TEST_F(MinorTest, SolutionScalesWithProduction) {
   FillQuietBase();
   SetDrives(1.0e4, 0.0, 0.0);
@@ -290,10 +303,12 @@ TEST_F(MinorTest, SolutionScalesWithProduction) {
   EXPECT_TRUE(all_above_floor) << "整列都贴在下限上，说明产生根本没进右端";
 }
 
-// 两条边界都得活着。判据取「同一个驱动的两种符号必须给出不同的场」：C 与 ubc
-// 都会把某一半空间推到负值、被 1e-12 那道钳位吃掉，所以「非零的那一次一定变大」
-// 这种写法不稳；而「换符号结果不动」只能是这个输入根本没进方程。C 走
-// minor.F:451-455 的下边界折叠，ubc 走 458-461 的顶层那一行。
+// Both boundaries must be live. Criterion: opposite signs of the same drive
+// must yield distinct fields. Since both C and ubc push one half-space negative
+// and get clamped to 1e-12, asserting "nonzero case is larger" is fragile,
+// whereas identical output across sign flip means the input never entered the
+// system. C goes through lower-boundary folding at minor.F:451-455; ubc goes
+// through the top row at 458-461.
 TEST_F(MinorTest, BothBoundaryInputsAreLive) {
   FillQuietBase();
   SetDrives(0.0, 0.02, 0.0);
@@ -314,8 +329,8 @@ TEST_F(MinorTest, BothBoundaryInputsAreLive) {
 
   EXPECT_NE(plus_lbc, minus_lbc) << "lbc 的 C 没进三对角系统（下边界折叠丢了）";
   EXPECT_NE(plus_ubc, minus_ubc) << "ubc 没进顶层那一行";
-  // 顺带钉住「两种符号里至少有一种把场推出了下限」，否则上面两条比的是两份全
-  // 1e-12 的场，永远相等也永远判不出问题。
+  // Also verify at least one sign pushes the field off the floor; otherwise the
+  // two checks above would compare two all-1e-12 fields and always pass.
   bool lbc_left_floor = false;
   bool ubc_left_floor = false;
   for (std::size_t n = 0; n < plus_lbc.size(); ++n) {
@@ -328,8 +343,9 @@ TEST_F(MinorTest, BothBoundaryInputsAreLive) {
   EXPECT_TRUE(ubc_left_floor) << "ubc=±1e6 都把场压回下限，量级给小了";
 }
 
-// omega 读的是本步 swdot 写好的 itc（dynamics.F:497），不是 itp。三条一起判：
-// itp 铺成荒谬值结果不变、itc 改一下结果就变、以及默认那一份是 itc=0 的基准。
+// omega reads itc written earlier in this step by swdot (dynamics.F:497), not
+// itp. Verify all three: absurd values in itp have no effect, changing itc
+// changes the result, and the baseline matches itc=0.
 TEST_F(MinorTest, ReadsOmegaAtTheCurrentTimeLevel) {
   FillQuietBase();
   SetDrives(1.0e4, 0.0, 0.0);
@@ -357,9 +373,10 @@ TEST_F(MinorTest, ReadsOmegaAtTheCurrentTimeLevel) {
   EXPECT_NE(Snapshot(), base) << "itc 的 omega 换了结果却不动，说明它也没被读";
 }
 
-// 时间平滑（minor.F:550-570）：ψ̄ = dtsmooth·ψⁿ + dtsmoothDiv2·(ψⁿ⁻¹ + ψⁿ⁺¹)。
-// 取 ψⁿ=ψⁿ⁻¹=0，于是 n-1 层的 itc 恰好是新解的一半——权重写反（0.95/0.025 互换）
-// 或者把 ψⁿ 漏掉都会露出来。产生给足，全程远离下限，钳位不参与。
+// Time smoothing (minor.F:550-570): ψ̄ = dtsmooth·ψⁿ + dtsmoothDiv2·(ψⁿ⁻¹ + ψⁿ⁺¹).
+// With ψⁿ=ψⁿ⁻¹=0, the n-1 itc value is half of the new solution -- swapped
+// weights (0.95 vs 0.025) or omitting ψⁿ will surface. Production is large
+// enough to stay well above the floor so clamping does not interfere.
 TEST_F(MinorTest, TimeSmoothingWeightsAreHalfTheNewValue) {
   FillQuietBase();
   SetDrives(1.0e4, 0.0, 0.0);
@@ -385,9 +402,10 @@ TEST_F(MinorTest, TimeSmoothingWeightsAreHalfTheNewValue) {
   }
 }
 
-// 最底界面温度取的是 tlbc，不是本步刚算出来的 t_lbc（minor.F:278-284，而
-// minor_* 排在 dt 之前，dt 结束时才把 t_lbc 轮进 tlbc）。t_lbc 涂成另一个值
-// 结果必须不动；tlbc 本身换了，解必须变。
+// The bottom interface temperature uses tlbc, not the newly computed t_lbc
+// from the current step (minor.F:278-284; minor_* runs before dt, and dt
+// rotates t_lbc into tlbc at the end). Changing t_lbc must leave the solution
+// unchanged; changing tlbc must change it.
 TEST_F(MinorTest, BottomInterfaceUsesThePreviousBoundaryTemperature) {
   FillQuietBase();
   SetDrives(1.0e4, 0.0, 0.0);

@@ -8,19 +8,19 @@
 
 namespace tiegcm {
 
-// import_mage 在收到 REMIX 缓冲之后做的那一段（mage_coupling.F:145-181），
-// 再加上 process_import 的周期边界和极光共纬（190-312）。
+// Post-receive stage of import_mage (mage_coupling.F:145-181) plus
+// periodic boundaries and auroral colatitudes from process_import (190-312).
 //
-// gvar 是 Fortran gvar2d(nlatp2, nlonp1, 2)，纬度最快：
-//   ((v-1)*nlonp1 + (i-1))*nlatp2 + (j-1)，v=1 能量、v=2 通量。
-// avar 是 avar2d(nmlat, nmlonp1, 2)，磁纬最快：
-//   ((v-1)*nmlonp1 + (i-1))*nmlat + (j-1)，v=1 电位（kV）、v=2 数通量。
-// 函数内部做单位换算：能量 ×0.5（平均能 → 特征能），电位 ×1e3（kV → V）。
-// 通量不换算。
+// gvar is Fortran gvar2d(nlatp2, nlonp1, 2), latitude fastest:
+//   ((v-1)*nlonp1 + (i-1))*nlatp2 + (j-1), v=1 energy, v=2 flux.
+// avar is avar2d(nmlat, nmlonp1, 2), magnetic latitude fastest:
+//   ((v-1)*nmlonp1 + (i-1))*nmlat + (j-1), v=1 potential (kV), v=2 number flux.
+// Unit conversions are applied internally: energy * 0.5 (mean -> characteristic energy),
+// potential * 1e3 (kV -> V); flux is unconverted.
 //
-// geng/gflx 是 (nlonp4 × nlat)，[(j-1)*nlonp4 + (i-1)]，i 含晕区。
-// apotm/aflxm 是 (nmlonp1 × nmlat)，[(j-1)*nmlonp1 + (i-1)]。
-// aurllb_n/s 是度。数通量阈值是 1e7，不是注释里的 1e6。
+// geng/gflx are (nlonp4 x nlat), [(j-1)*nlonp4 + (i-1)], with i including halo columns.
+// apotm/aflxm are (nmlonp1 x nmlat), [(j-1)*nmlonp1 + (i-1)].
+// aurllb_n/s are in degrees. The number-flux threshold is 1e7 (not 1e6 as commented in Fortran).
 struct MageImport {
   std::vector<double> geng;
   std::vector<double> gflx;
@@ -34,8 +34,9 @@ struct MageImport {
     int nlon, int nlat, int nmlon, int nmlat, std::span<const double> gvar,
     std::span<const double> avar, std::span<const double> gmlat_deg);
 
-// 一个时间帧的耦合快照。变量 gvar(mix, lonp1, latp2)、avar(mix, mlonp1, mlat)，
-// mix=2，最后一维最快，与上面的缓冲相同。缺文件或维长对不上就返回错误。
+// Single-frame coupling snapshot: gvar(mix, lonp1, latp2) and avar(mix, mlonp1, mlat),
+// with mix=2 and last dimension fastest, matching the buffers above. Returns an error
+// if the file is missing or dimension lengths do not match.
 [[nodiscard]] std::expected<MageImport, std::string> LoadMageSnapshot(
     const std::string& path, int nlon, int nlat, int nmlon, int nmlat,
     std::span<const double> gmlat_deg);

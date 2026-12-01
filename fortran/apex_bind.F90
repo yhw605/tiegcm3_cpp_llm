@@ -1,18 +1,19 @@
-! bind(C) 包装：把自足的 apex 模块（tiegcm/src/apex.F90）暴露给 C++。
-! 这是过渡后端；最终阶段 apex 会被 C++ 实现替换，调用方接口不变。
-! 用 gfortran -fdefault-real-8 -fdefault-double-8 编译，使 real 为 8 字节，
-! 与 C++ 的 double / real(c_double) 同 kind，可直接互操作。
+! bind(C) wrappers exposing the self-contained apex module (tiegcm/src/apex.F90) to C++.
+! This is a transitional backend; in the final stage apex is replaced by a C++ implementation
+! while keeping the caller interface unchanged.
+! Compiled with gfortran -fdefault-real-8 -fdefault-double-8 so real is 8 bytes,
+! matching C++ double / real(c_double) kind for direct interoperability.
 module apex_bind
   use, intrinsic :: iso_c_binding
-  ! rtd 是 apex 模块变量，仅在 apex_mka 里初始化；dypol 依赖它。
-  ! 这里显式设成同一值（45/atan(1)=180/pi），使 Pole/Sunloc 不必先调 Setup。
+  ! rtd is an apex module variable initialized only inside apex_mka; dypol depends on it.
+  ! Explicitly set it to the same value (45/atan(1) = 180/pi) so Pole/Sunloc work without Setup.
   use apex, only: apex_mka, apex_mall, apex_q2g, cofrm, dypol, subsol, &
                   solgmlon, rtd, apex_set_cofrm, apex_use_builtin_cofrm
   implicit none
 contains
 
-  ! 注入 C++ IgrfTable 算好的 gb/gv（长度 ncoef）。之后 apex_mka/apex_mall 内部的
-  ! cofrm 调用直接用这份系数，不再查 apex.F90 写死的 IGRF 表。
+  ! Inject gb/gv (length ncoef) computed by C++ IgrfTable. Subsequent cofrm calls inside
+  ! apex_mka/apex_mall use these coefficients directly instead of apex.F90's hardcoded IGRF table.
   subroutine c_apex_set_cofrm(gb_in, gv_in, ncoef) &
       bind(C, name="tiegcm_apex_set_cofrm")
     integer(c_int), value, intent(in) :: ncoef
@@ -20,13 +21,13 @@ contains
     call apex_set_cofrm(gb_in, gv_in, ncoef)
   end subroutine c_apex_set_cofrm
 
-  ! 取消注入，恢复 apex.F90 写死的表（Fortran 原版行为）。
+  ! Clear injection and revert to apex.F90's hardcoded table (original Fortran behavior).
   subroutine c_apex_builtin_cofrm() bind(C, name="tiegcm_apex_builtin_cofrm")
     call apex_use_builtin_cofrm()
   end subroutine c_apex_builtin_cofrm
 
-  ! 初始化磁场系数与 x/y/z/v 插值数组。gplat/gplon 单位度，gpalt 单位 km。
-  ! 数组不设 intent：apex_mka 的对应哑元是 intent(inout)，但只读不改。
+  ! Initialize magnetic field coefficients and x/y/z/v interpolation arrays. gplat/gplon in deg, gpalt in km.
+  ! Omit intent on arrays: apex_mka declares its dummy arguments intent(inout) but only reads them.
   subroutine c_apex_mka(date, gplat, gplon, gpalt, nlat, nlon, nalt, ier) &
       bind(C, name="tiegcm_apex_mka")
     real(c_double), value :: date
@@ -38,8 +39,8 @@ contains
     ier = ier0
   end subroutine c_apex_mka
 
-  ! 单点 modified-apex 量。glat/glon 度，alt/hr km。
-  ! b(3)=(east,north,up) nT；只回传 apxparm 用到的子集。
+  ! Single-point modified-apex quantities. glat/glon in deg, alt/hr in km.
+  ! b(3) = (east, north, up) in nT; returns only the subset used by apxparm.
   subroutine c_apex_mall(glat, glon, alt, hr, bmag, b, si, sim, alon, xlatm, &
       xlatqd, dd, be3, ff, d1, d2, e1, e2, f1, f2, ier) &
       bind(C, name="tiegcm_apex_mall")
@@ -47,7 +48,7 @@ contains
     real(c_double), intent(out) :: bmag, si, sim, alon, xlatm, xlatqd, dd, be3, ff
     real(c_double), intent(out) :: b(3), d1(3), d2(3), e1(3), e2(3), f1(2), f2(2)
     integer(c_int), intent(out) :: ier
-    ! apex_mall 的其余输出，本地丢弃：
+    ! Remaining apex_mall outputs discarded locally:
     real :: bhat(3), vmp, w, d3(3), e3(3)
     integer :: ier0
     call apex_mall(glat, glon, alt, hr, b, bhat, bmag, si, alon, xlatm, vmp, w, &
@@ -55,8 +56,8 @@ contains
     ier = ier0
   end subroutine c_apex_mall
 
-  ! 准偶极 -> 测地坐标（apex_mall 的反变换）。qdlat/qdlon 度，alt km。
-  ! 需先调 apex_mka（Setup）建好插值数组。
+  ! Quasi-dipole -> geodetic coordinates (inverse of apex_mall). qdlat/qdlon in deg, alt in km.
+  ! Requires apex_mka (Setup) to have built the interpolation arrays first.
   subroutine c_apex_q2g(qdlat, qdlon, alt, gdlat, gdlon, ier) &
       bind(C, name="tiegcm_apex_q2g")
     real(c_double), value, intent(in) :: qdlat, qdlon, alt
@@ -67,8 +68,8 @@ contains
     ier = ier0
   end subroutine c_apex_q2g
 
-  ! 地磁偶极北极：cofrm 载入该日期的 IGRF 系数，dypol 求极位置。
-  ! colat 地心余纬(度)，elon 东经(度)，vp 偶极电位幅值(T.m)。
+  ! Geomagnetic north dipole pole: cofrm loads IGRF coefficients for date, dypol locates the pole.
+  ! colat: geocentric colatitude (deg); elon: east longitude (deg); vp: dipole potential amplitude (T*m).
   subroutine c_apex_dypol(date, colat, elon, vp) &
       bind(C, name="tiegcm_apex_dypol")
     real(c_double), value, intent(in) :: date
@@ -78,8 +79,8 @@ contains
     call dypol(colat, elon, vp)
   end subroutine c_apex_dypol
 
-  ! 太阳位置（对应 magfield.F 的 sunloc_apex）。secs 是世界时的秒数。
-  ! subsol 给日下点地理纬/经(度)，cofrm+dypol+solgmlon 给太阳的地磁偶极经度(度)。
+  ! Solar position (corresponds to sunloc_apex in magfield.F). secs is seconds of UT day.
+  ! subsol gives subsolar geographic lat/lon (deg); cofrm+dypol+solgmlon gives solar geomagnetic dipole longitude (deg).
   subroutine c_apex_sunloc(iyr, iday, secs, sbsllat, sbsllon, xmlon) &
       bind(C, name="tiegcm_apex_sunloc")
     integer(c_int), value, intent(in) :: iyr, iday

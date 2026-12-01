@@ -7,20 +7,22 @@
 
 namespace tiegcm {
 
-// amieoutput.F:24-80 的场向电流（FAC）：由 dyndiag 的水平电流
-// fwindu/v_sec、famieu/v_sec 经散度算 fwind/famie_sec（A/m² 量级由公式自带）。
-// 只在 amie active 时调（advance.F:762-765 的 iamie>0 门），且必须在
-// dyndiag_bndlatlon 的晕区交换之后（输入读 lon±1、lat±1，输出只写本 rank）。
+// Field-aligned currents (FAC) from amieoutput.F:24-80: computes fwind/famie_sec
+// (in A/m^2 from the formula) via divergence of dyndiag horizontal currents
+// fwindu/v_sec and famieu/v_sec.
+// Called only when amie is active (iamie>0 gate at advance.F:762-765), and must run
+// after the dyndiag_bndlatlon halo exchange (inputs read lon+/-1, lat+/-1; outputs
+// write only to this rank).
 //
-// dipmag: 该纬度各经度的磁倾角（弧度），与 dyndiag 同一列；
-// sn_jm1/sn_j/sn_jp1: 地理纬度 j-1/j/j+1 的正弦（cons.F:306 的 sn）；
-// dlamda/dphi: 经度/纬度间距（弧度）；nlat: 全球纬数（极行判定用）。
+// dipmag: magnetic dip angle (radians) at each longitude of this latitude, matching dyndiag;
+// sn_jm1/sn_j/sn_jp1: sine of geographic latitude j-1/j/j+1 (sn at cons.F:306);
+// dlamda/dphi: longitude/latitude spacing (radians); nlat: global latitude count (for pole check).
 struct AmieFacInputs {
   const Field<3>* fwindu_sec = nullptr;
   const Field<3>* fwindv_sec = nullptr;
   const Field<3>* famieu_sec = nullptr;
   const Field<3>* famiev_sec = nullptr;
-  const std::vector<double>* dipmag_col = nullptr;  // 长 nlon（本纬）
+  const std::vector<double>* dipmag_col = nullptr;  // length nlon (current latitude)
   double sn_jm1 = 0.0;
   double sn_j = 0.0;
   double sn_jp1 = 0.0;

@@ -44,9 +44,10 @@ void PeriodicLongitude(int lev0, int lev1, int nlon, int lat0, int lat1,
   }
 }
 
-// duv.F:488-491 的 filter_uv 作用在 un_upd/vn_upd 这两个
-// (lev0:lev1-1, lon0-2:lon1+2, lat0-2:lat1+2) 的切片上。C++ 里它们是 Field<4>
-// 的一个时间层，取不出 Field<3> 的引用，所以经一个临时三维场进出。
+// filter_uv from duv.F:488-491 operates on the (lev0:lev1-1, lon0-2:lon1+2,
+// lat0-2:lat1+2) slices of un_upd/vn_upd. In C++ these are single time levels
+// of Field<4> that cannot yield a Field<3> reference, so copy in/out via
+// temporary 3D fields.
 void FilterUpdatedWind(const DerivedConstants& constants, int lon_max, int lev0,
                        int lev1, int lon0, int lon1, int lat0, int lat1,
                        int level, const GlobalRingFilter& filter, Field<4>* un,
@@ -75,7 +76,7 @@ void FilterUpdatedWind(const DerivedConstants& constants, int lon_max, int lev0,
                   vn->ColumnK(lev0, lev1 - 1, i, j, level).data(), col_bytes);
     }
   }
-  // duv.F:908 的 filter_uv 与 dt.F:389 的 filter_tn 一样是 (3, kLinear)。
+  // filter_uv at duv.F:908 uses (3, kLinear), same as filter_tn at dt.F:389.
   FilterUpdated(lon_max, &un_slice, lev0, lev1 - 1, lon0, lon1, lat0, lat1,
                 filter, /*order=*/3, RingFilterKind::kLinear);
   FilterUpdated(lon_max, &vn_slice, lev0, lev1 - 1, lon0, lon1, lat0, lat1,
@@ -103,8 +104,9 @@ void PressureGradient(const DerivedConstants& constants, const State& state,
   const int nlon = lon1 - lon0 + 1;
   const int lon_begin = lon0 == 1 ? 3 : lon0;
   const int lon_end = lon1 == lon_max ? lon1 - 2 : lon1;
-  // dldp 的四阶经度差分要读到 i±2，所以 ztmp 必须带 ±2 的经度晕区。纬度不用带：
-  // zp 的纬度差分走的是 state.z，那边本来就含晕区。
+  // 4th-order longitude differences in dldp read i±2, so ztmp needs ±2
+  // longitude halos. Latitude halos are unneeded: zp's latitude differences use
+  // state.z, which already carries halos.
   static thread_local Field<3> ztmp;
   static thread_local bool ztmp_ready = false;
   const std::array<int, 3> want_orig{lev0, lon0 - 2, lat0 - 2};
@@ -133,11 +135,13 @@ void PressureGradient(const DerivedConstants& constants, const State& state,
     }
   }
 
-  // glp 在 dldp 之前的 mp_periodic_f3d 与 mp_bndlons_f3d（duv.F:647-649）。
-  // **周期列必须用内部列覆盖，不能直接用 state 的周期列**：dt 的三对角解只写
-  // 3..146，周期列 1、2、147、148 还停在上一步（首步是 0），而 tn_upd 正是
-  // ztmp 的输入。Fortran 的 mp_periodic_f3d 在这里做的就是覆盖；单进程时它也
-  // 必须执行，所以回调不再以「本进程是否拥有整圈」为条件。
+  // mp_periodic_f3d and mp_bndlons_f3d before dldp in glp (duv.F:647-649).
+  // **Periodic columns must be overwritten from interior columns rather than
+  // read directly from state**: dt's tridiagonal solve writes only 3..146,
+  // leaving periodic columns 1, 2, 147, 148 at the previous step (0 on step 1),
+  // while tn_upd feeds ztmp. Fortran's mp_periodic_f3d performs that overwrite
+  // here; it must also run in single-process runs, so the callback is not gated
+  // on whether this process owns the full ring.
   if (halo) {
     halo(&ztmp);
   }
@@ -440,10 +444,12 @@ double AdvanceWind(const DerivedConstants& constants, const State& input,
     }
   }
 
-  // duv.F:488-491：第三次纬度扫描结束、第四次（算 un_nm/vn_nm）之前，对刚解出的
-  // un/vn 做极区环滤波，压掉极区网格收敛带来的格点尺度噪声。缺它时 nlat_filter
-  // 圈内一步就能冲到 2.9e5 cm/s。层只到 lev1-1：最底那层是 spval，进了
-  // ringfilter 会污染整圈。
+  // duv.F:488-491: after the third latitude sweep and before the fourth
+  // (computing un_nm/vn_nm), apply polar ring filtering to the newly solved
+  // un/vn to suppress grid-scale noise from polar grid convergence. Without it,
+  // latitudes inside nlat_filter blow up to 2.9e5 cm/s in one step. Stop at
+  // lev1-1: the bottom/top sentinel layer holds spval and would pollute the
+  // entire ring inside ringfilter.
   if (uv_filter) {
     FilterUpdatedWind(constants, lon_max, lev0, lev1, lon0, lon1, lat0, lat1,
                       output_level, uv_filter, &state->un, &state->vn);

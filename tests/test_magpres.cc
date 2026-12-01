@@ -42,7 +42,7 @@ void FillHeight(tiegcm::MagpresInput* in) {
   }
 }
 
-// 只留重力项时的 je1/je2。压强梯度为零（te=ti=ne=0）。
+// je1/je2 with only the gravity term (zero pressure gradient: te=ti=ne=0).
 void GravityOnly(double halfz, double rho, double xb, double yb, double bmod,
                  double d11, double d21, double dee, double alatm, double* je1,
                  double* je2) {
@@ -83,7 +83,7 @@ TEST(Magpres, GravityCurrentMatchesTheClosedForm) {
   }
 
   const auto out = tiegcm::MagneticPressureGravity(in);
-  const double halfz = 1.0e7 * 2.5;  // k=2 与 k=3 的平均
+  const double halfz = 1.0e7 * 2.5;  // midpoint of k=2 and k=3
   const double rho = 1.0e5 * 16.0;
   double je1 = 0.0, je2 = 0.0;
   GravityOnly(halfz, rho, 0.2, 0.1, 0.5, 1.0, 1.0, 2.0, 0.0, &je1, &je2);
@@ -94,7 +94,7 @@ TEST(Magpres, GravityCurrentMatchesTheClosedForm) {
   const double top =
       1.5 * out.je1[out.At(3, 3, 2)] - 0.5 * out.je1[out.At(2, 3, 2)];
   EXPECT_NEAR(out.je1[out.At(4, 3, 2)], top, std::abs(top) * 1e-12);
-  // 周期列：i=1 抄 i=nlon+1，东侧晕区抄内部前两列。
+  // Periodic columns: i=1 copies i=nlon+1; east halo copies first two interior columns.
   EXPECT_DOUBLE_EQ(out.je1[out.At(2, 1, 2)], out.je1[out.At(2, 5, 2)]);
   EXPECT_DOUBLE_EQ(out.je1[out.At(2, 7, 2)], out.je1[out.At(2, 3, 2)]);
   EXPECT_DOUBLE_EQ(out.je1[out.At(2, 8, 2)], out.je1[out.At(2, 4, 2)]);
@@ -110,7 +110,7 @@ TEST(Magpres, DvecUsesModelLongitudeAndBUsesGeographic) {
       in.bmod[in.Geo(i, j)] = 50.0;
     }
   }
-  // 模式经度 i=3 的地理下标是 1。磁场取这里的 0.5；dvec 取模式下标 3。
+  // Model longitude i=3 maps to geographic index 1: B uses 0.5 at idx 1, dvec uses model idx 3.
   for (int j = 1; j <= in.nlat; ++j) {
     in.bmod[in.Geo(1, j)] = 0.5;
     in.dvec[in.Dvec(1, j, 1, 1)] = 0.0;
@@ -149,7 +149,7 @@ TEST(Magpres, LatitudinalNeGradientKeepsTheFortranIndex) {
       in.dddarr[in.Interior(i, j)] = 2.0;
     }
   }
-  // 只在南邻的上一层放电子。减号后的 k+1 项读的是 lat+1，所以这一项不进梯度。
+  // Place electrons only at the south neighbor's upper level. The subtracted k+1 term reads lat+1, so this entry does not enter the gradient.
   in.ne[in.Plasma(3, 3, 1)] = 1.0e6;
   auto out = tiegcm::MagneticPressureGravity(in);
   EXPECT_NEAR(out.je1[out.At(2, 3, 2)], 0.0, 1e-30);

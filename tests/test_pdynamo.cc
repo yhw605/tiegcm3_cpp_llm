@@ -1,6 +1,6 @@
-// pdynamo 端到端编排。BlendHighLatPotential 用闭式下标检验；
-// RunPdynamo 用一天算例磁网格上的制造电导率跑通积分→装配→直接解→
-// 南半球高纬混合→pthreed，并检查内点残差、北极 Dirichlet、经度周期。
+// End-to-end pdynamo orchestration. BlendHighLatPotential is verified with closed-form indexing;
+// RunPdynamo runs integrals -> assembly -> direct solve -> Southern Hemisphere high-lat blend -> pthreed
+// using manufactured conductivities on the one-day magnetic grid, checking interior residual, North Pole Dirichlet, and longitude periodicity.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -56,7 +56,7 @@ TEST(BlendHighLatPotential, SouthGetsConjugateDifference) {
       phihm[Idx2(kNmlonp1, i, j)] = 10.0 * j + 0.5 * i;
     }
   }
-  // pfrac：j=1 赤道 = 1，j=2 = 0.5，j=3 极 = 0。
+  // pfrac: j=1 equator = 1, j=2 = 0.5, j=3 pole = 0.
   std::vector<double> pfrac(static_cast<std::size_t>(kNmlonp1) * kNmlath, 0.0);
   for (int i = 1; i <= kNmlonp1; ++i) {
     pfrac[Idx2(kNmlonp1, i, 1)] = 1.0;
@@ -71,15 +71,15 @@ TEST(BlendHighLatPotential, SouthGetsConjugateDifference) {
     return v[Idx2(kNmlonp1, i, j)];
   };
   for (int i = 1; i <= kNmlonp1; ++i) {
-    // j=1 南极，js=3，pfrac=0：加上 phihm 共轭差。
+    // j=1 South Pole, js=3, pfrac=0: add phihm conjugate difference.
     EXPECT_DOUBLE_EQ(at(*out, i, 1),
                      at(rim, i, 1) + (at(phihm, i, 1) - at(phihm, i, 5)));
-    // j=2，js=2，pfrac=0.5。
+    // j=2, js=2, pfrac=0.5.
     EXPECT_DOUBLE_EQ(at(*out, i, 2),
                      at(rim, i, 2) + 0.5 * (at(phihm, i, 2) - at(phihm, i, 4)));
-    // j=3 赤道，js=1，pfrac=1，且共轭就是自己。
+    // j=3 equator, js=1, pfrac=1, and conjugate is itself.
     EXPECT_DOUBLE_EQ(at(*out, i, 3), at(rim, i, 3));
-    // 北半球保持求解器的解。
+    // Northern Hemisphere retains the solver solution.
     EXPECT_DOUBLE_EQ(at(*out, i, 4), at(rim, i, 4));
     EXPECT_DOUBLE_EQ(at(*out, i, 5), at(rim, i, 5));
   }
@@ -101,7 +101,7 @@ class PdynamoChainTest : public ::testing::Test {
     in_.integrals.nmlat = mag_.nmlat;
     in_.integrals.nmlon = mag_.nmlon;
     in_.integrals.nmlev = 8;
-    // 与 test_integrals 相同，高度与 r0 用 km。rhs 末尾 r0*1e3 换成米。
+    // Same as test_integrals: altitude and r0 are in km; converted to meters via r0*1e3 at the end of rhs.
     in_.integrals.re = 6371.0;
     in_.integrals.r0 = in_.integrals.re + 90.0;
     in_.integrals.current_pg = false;
@@ -216,7 +216,7 @@ class PdynamoChainTest : public ::testing::Test {
     in_.integrals.je1pg_meq.assign(ne, 0.0);
     in_.integrals.je2pg_meq.assign(ne, 0.0);
 
-    // By≠0，南北 phihm 不对称，南半球混合项不为 0。
+    // By!=0 so N/S phihm is asymmetric and the Southern Hemisphere blend term is nonzero.
     const tiegcm::HeelisParams heelis =
         tiegcm::AuroraConsHeelis(/*ctpoten=*/30.0, /*byimf=*/5.0, true);
     in_.oval.theta0_s = heelis.theta0[0];
@@ -273,7 +273,7 @@ TEST_F(PdynamoChainTest, InteriorResidualPoleAndSouthBlend) {
                      in_.phihm[pole + i]);
   }
 
-  // 北半球与赤道：phim2d 等于求解器全纬镜像（补上周期列）。
+  // Northern Hemisphere and equator: phim2d equals the solver's full-latitude mirror (with periodic column).
   const int eq = nmlat0 - 1;
   for (int j = eq; j < nmlat; ++j) {
     for (int i = 0; i < nmlon; ++i) {
@@ -283,7 +283,7 @@ TEST_F(PdynamoChainTest, InteriorResidualPoleAndSouthBlend) {
     }
   }
 
-  // 南半球高纬：By≠0 时混合项把 phim2d 拉离对称解。
+  // Southern Hemisphere high latitudes: when By!=0, the blend term pulls phim2d away from the symmetric solution.
   double south_delta = 0.0;
   for (int j = 0; j < eq; ++j) {
     for (int i = 0; i < nmlon; ++i) {
@@ -328,8 +328,8 @@ TEST_F(PdynamoChainTest, PthreedMatchesDirectCallAndIsPeriodic) {
     }
   };
   same(out->pthreed.phim3d, direct->phim3d);
-  // 生产口只产出 phim3d：其余五场没人读，所以既不算也不分配（20 号 §6.99）。
-  // `direct` 走的是串行参考口，六场全出，逐场对拍由 `test_pthreed` 负责。
+  // Production entry produces only phim3d: the other five fields are unread, so neither computed nor allocated (doc 20 §6.99).
+  // `direct` goes through the serial reference entry producing all six fields; field-by-field parity is covered by `test_pthreed`.
   EXPECT_TRUE(out->pthreed.ed13d.empty());
   EXPECT_TRUE(out->pthreed.ed23d.empty());
   EXPECT_TRUE(out->pthreed.ephi3d.empty());
@@ -352,7 +352,7 @@ TEST_F(PdynamoChainTest, PthreedMatchesDirectCallAndIsPeriodic) {
     }
   }
 
-  // 极行 phim3d 沿经度为常数。
+  // Polar rows of phim3d are constant in longitude.
   for (int pole : {1, mag_.nmlat}) {
     for (int k = 1; k <= nmlev; ++k) {
       const double v0 =

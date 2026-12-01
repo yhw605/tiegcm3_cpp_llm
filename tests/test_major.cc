@@ -1,18 +1,26 @@
-// comp（comp.F:2-1048 加 advecl/filter_o2o）的单测（WP5-2）。与 Fortran 的逐点
-// 对拍在 test_fortran_reference 的 O2/O1/HE 三档；这里管对拍抓不到的东西：
-// 块三对角扫描本身（拿装配好的系数拼成稠密矩阵另解一遍）、氦那两处「解了但步末
-// 被覆写」的三个落点、两个名义输入（tn 的顶层、形参表里的 xnmbar）其实一次都没
-// 被读、写入范围与时间层的红线、时间平滑的两个权重、以及 filter_o2o 的阶数。
+// Unit tests for comp (comp.F:2-1048 plus advecl/filter_o2o, WP5-2).
+// Pointwise comparison against Fortran lives in test_fortran_reference for
+// O2/O1/HE; this file covers what pointwise comparison cannot catch: the block
+// tridiagonal sweep itself (re-solving the assembled coefficients as a dense
+// matrix), the three places where helium is "solved then overwritten at end of
+// step", two nominal inputs (top level of tn and parameter xnmbar) that are
+// never read, write ranges and time-level boundaries, the two time-smoothing
+// weights, and the filter_o2o order.
 //
-// 网格是 test_minor 那套 5°×5°×0.5。层数由 (zitop-zibot)/dlev 决定，而 dlev 与
-// 水平分辨率是绑死的（grid.cc 的分辨率表），所以奇偶两种层数只能挪 zibot：
-// zibot=-7 给 nlev=28（主循环换 km/kp 偶数次），zibot=-6.5 给 nlev=27（奇数次）。
-// Fortran 的那两个槽是奇偶交替的，而上边界闭合用的是循环结束后留在 kp 里的那一份
-//——两种奇偶都要与稠密解对照，「碰巧对上」才排除得掉。
+// The grid uses the 5°x5°x0.5 setup from test_minor. Level count is set by
+// (zitop-zibot)/dlev, and dlev is tied to horizontal resolution (resolution
+// table in grid.cc), so even/odd level counts are obtained by shifting zibot:
+// zibot=-7 gives nlev=28 (even km/kp swaps in the main loop), zibot=-6.5 gives
+// nlev=27 (odd swaps). Those two Fortran slots alternate parity, and the upper
+// boundary closure uses whichever slot remains in kp after the loop -- both
+// parities must be checked against the dense solve to rule out "passing by
+// coincidence".
 //
-// comp 跨纬度带（平流与四阶平滑要 i±2/lat±2）、要换周期列与晕区、还要整圈经度的
-// 环滤波，所以这个二进制走 MPI main，np=1 与 np=16 都登记；断言按本任务的
-// lon0..lon1/lat0..lat1 写，两档同一套判据。
+// comp spans latitude bands (advection and 4th-order smoothing need i±2/lat±2),
+// exchanges periodic columns and halos, and runs full-circle longitude ring
+// filtering, so this binary uses MPI main and registers both np=1 and np=16;
+// assertions are written over each task's lon0..lon1/lat0..lat1 with identical
+// criteria across both ranks.
 #include <gtest/gtest.h>
 #include <mpi.h>
 
@@ -51,14 +59,15 @@ using tiegcm::RingFilterKind;
 using tiegcm::State;
 using tiegcm::ThermalWorkspace;
 
-// 不可能的物理值，用来标记「这里不该被写过」。
+// Unphysical sentinel value marking "must not be written here".
 constexpr double kSentinel = 1.0e99;
-// comp.F:95 的 non-negative floor。与 minor 的 1e-12 差三个数量级，这条判的是
-// comp 自己用的那个数。
+// Non-negative floor from comp.F:95. Three orders of magnitude larger than
+// minor's 1e-12; this checks the constant used by comp itself.
 constexpr double kSmall = 1.0e-9;
-// 中性温度的取值。顶层 tn(lev1) 单独给一个**不同**的值：Fortran 那里它是
-// missing（dt 从不写 lev1，comp.F:362 的三处 k==lev1-1 特判就是为这件事），
-// 所以给它一个独一无二的数才能判「 comp 到底读没读它」。
+// Neutral temperature value. Top level tn(lev1) is given a **distinct** value:
+// in Fortran it is missing (dt never writes lev1, which is why comp.F:362 has
+// three special k==lev1-1 branches), so a unique value lets us verify whether
+// comp ever reads it.
 constexpr double kTn = 500.0;
 constexpr double kTnTop = 6789.0;
 constexpr double kMbar = 29.0;
@@ -66,10 +75,12 @@ constexpr double kO2 = 0.2;
 constexpr double kO1 = 0.1;
 constexpr double kHe = 1.0e-5;
 
-// 手工装配的 fs（chemrates_module 那个系数矩阵）。非零的只有 O2/O 两行的损失
-// 对角与一个交叉项，加上两行的净产生：对角占负与 Fortran 一致（fs(1,k,isp,isp)
-// 是损失，comp.F:512 那句 `qk = … - fs` 于是往对角上**加**正数）。氦那一行留零,
-// 与 comp_o2o.F:130-136 硬编码的 0 同形——但氦照样被解，只是步末被钳回 pshelb。
+// Hand-assembled fs (coefficient matrix from chemrates_module). Only the O2/O
+// loss diagonals and one cross term plus two net production rows are nonzero:
+// negative diagonal matches Fortran (fs(1,k,isp,isp) is loss, so `qk = ... - fs`
+// at comp.F:512 **adds** a positive number to the diagonal). The helium row is
+// left zero, matching the hardcoded 0 at comp_o2o.F:130-136 -- helium is still
+// solved, only clamped back to pshelb at end of step.
 constexpr double kO2Loss = -0.2;
 constexpr double kO1Loss = -0.3;
 constexpr double kCross = 0.01;
@@ -128,13 +139,16 @@ class MajorSpeciesTest : public ::testing::Test {
     fs_ = std::make_unique<MajorChemistry>(grid_, lon0_, lon1_, lat0_, lat1_);
     scratch_ = std::make_unique<MajorSpeciesScratch>(grid_, lon0_, lon1_, lat0_,
                                                      lat1_);
-    // 下面的稠密矩阵对照要读装配好的块系数；模式推进不读，所以默认关。
+    // The dense-matrix check below reads the assembled block coefficients; model
+    // advance does not read them, so this is disabled by default.
     scratch_->keep_blocks = true;
   }
 
-  // 「什么都不额外驱动」的位形：主成分与它们的 n-1 层是常场、风与 omega 全 0、
-  // 平流与四阶平滑因此都是 0，水平扩散（hdo2/hdo1/hdhe）留构造时的 0。
-  // itc 层留给内核写，测试自己按需要涂哨兵。
+  // "No extra forcing" configuration: major species and their n-1 levels are
+  // constant fields, winds and omega are all 0 (so advection and 4th-order
+  // smoothing are 0), and horizontal diffusion (hdo2/hdo1/hdhe) stays at its
+  // constructor-initialized 0. The itc level is left for the kernel to write;
+  // tests paint sentinels on it as needed.
   void FillQuietBase() {
     for (int t = 0; t < 2; ++t) {
       for (int j = lat0_ - 2; j <= lat1_ + 2; ++j) {
@@ -161,7 +175,8 @@ class MajorSpeciesTest : public ::testing::Test {
     FillFs(kO2Loss, kO1Loss, kCross, kO2Prod, kO1Prod);
   }
 
-  // 把 fs 灌成一个解析常数版本（顶层 k=lev1 留 0，与 comp_o2o 只写到 lev1-1 同）。
+  // Fill fs as an analytic constant version (top level k=lev1 left 0, matching
+  // comp_o2o writing only up to lev1-1).
   void FillFs(const double o2_loss, const double o1_loss, const double cross,
               const double o2_prod, const double o1_prod) {
     for (int lat = lat0_; lat <= lat1_; ++lat) {
@@ -183,8 +198,9 @@ class MajorSpeciesTest : public ::testing::Test {
     }
   }
 
-  // 经度方向的不平滑：环滤波是**纬圈**上的操作，常场下它必然是恒等的，所以判
-  // 「滤波跑没跑」之前得先让每一圈沿经度有起伏。
+  // Zonal non-uniformity: ring filtering operates along **latitude circles**,
+  // where a constant field is an identity op, so each circle must vary in
+  // longitude before checking whether filtering ran.
   void RippleInLongitude() {
     for (int t = 0; t < 2; ++t) {
       for (int j = lat0_ - 2; j <= lat1_ + 2; ++j) {
@@ -199,8 +215,9 @@ class MajorSpeciesTest : public ::testing::Test {
     }
   }
 
-  // 默认给一个**不滤波**的回调：块系数与解因此是裸的求解结果，可以直接与稠密解
-  // 对照。判滤波的那两条自己换成真回调或记录回调。
+  // Default to a **no-op filter** callback: block coefficients and solutions
+  // are then raw solver outputs directly comparable to the dense solve. Tests
+  // checking filtering substitute the real callback or a recording callback.
   [[nodiscard]] MajorSpeciesEnvironment Env(
       const bool real_filter = false) const {
     MajorSpeciesEnvironment env{
@@ -214,7 +231,7 @@ class MajorSpeciesTest : public ::testing::Test {
         &work_->tlbc,
         false,
         {},
-        81};  // 合成网格没有历法，day 取法定值 81（eddy_dif=0 时各天逐位相同）。
+        81};  // Synthetic grid has no calendar; use nominal day=81 (bitwise identical across days when eddy_dif=0).
     if (real_filter) {
       env.filter = tiegcm::MakeGlobalRingFilter(*constants_, grid_, *domain_,
                                                 ntask_lon_);
@@ -227,7 +244,8 @@ class MajorSpeciesTest : public ::testing::Test {
                                 state_.get());
   }
 
-  // 六个输出场在写入范围内的全部值，用于两次运行之间的整体比较。
+  // All six output fields across the write range, for whole-output comparison
+  // between two runs.
   [[nodiscard]] std::vector<double> Snapshot() const {
     std::vector<double> out;
     for (int j = lat0_; j <= lat1_; ++j) {
@@ -245,7 +263,8 @@ class MajorSpeciesTest : public ::testing::Test {
     return out;
   }
 
-  // 六个输出场的 itc 整块（含晕区）涂哨兵，准备判「哪里被写过」。
+  // Paint sentinels across the entire itc slice (including halos) of the six
+  // output fields to detect out-of-range writes.
   void PoisonItc() {
     for (int j = lat0_ - 2; j <= lat1_ + 2; ++j) {
       for (int i = lon0_ - 2; i <= lon1_ + 2; ++i) {
@@ -285,12 +304,16 @@ class MajorSpeciesTest : public ::testing::Test {
   int nlev_ = 1;
 };
 
-// 块三对角扫描本身。把内核装配好的 pk/qk/rk/fk（下边界已折进 qk/fk 并清了 pk，
-// 上边界已按比率折进 qk 并清了 rk）拼成 3(nlev-1) 阶的稠密矩阵，用 Eigen 直接解，
-// 与内核的 Thomas 结果逐点比。这是唯一能独立验证扫描本身的办法：km/kp 两个槽的
-// 交替、gama/zz 的递推、顶层 upd=0 的播种与后面的比率闭合，任何一处错位都会让
-// 解在几个层上整体跑飞，而它不可能与稠密解还差在 1e-9 以内。
-// dlev 与水平分辨率绑死，所以两种奇偶靠 zibot 拿：-7 给 28 次换槽、-6.5 给 27 次。
+// The block tridiagonal sweep itself. Assemble the kernel's pk/qk/rk/fk
+// (with lower boundary folded into qk/fk and pk zeroed, and upper boundary
+// ratio-folded into qk with rk zeroed) into a dense matrix of order 3(nlev-1),
+// solve directly with Eigen, and compare pointwise against the kernel's Thomas
+// result. This is the only independent check of the sweep itself: alternating
+// km/kp slots, gama/zz recurrence, seeding top upd=0, and the subsequent ratio
+// closure -- any misindexing would throw the solution off across multiple
+// levels and could never stay within 1e-9 of the dense solve.
+// dlev is tied to horizontal resolution, so both parities come from zibot:
+// -7 gives 28 swaps and -6.5 gives 27 swaps.
 TEST_F(MajorSpeciesTest, BlockSweepMatchesADenseSolveOfTheSameSystem) {
   for (const double zibot : {-7.0, -6.5}) {
     Init(zibot);
@@ -300,7 +323,7 @@ TEST_F(MajorSpeciesTest, BlockSweepMatchesADenseSolveOfTheSameSystem) {
     FillQuietBase();
     Advance();
 
-    const int nunk = (lev1_ - 1 - lev0_ + 1) * 3;  // k=lev0..lev1-1，每层三个
+    const int nunk = (lev1_ - 1 - lev0_ + 1) * 3;  // k=lev0..lev1-1, 3 per level
     for (int i = lon0_; i <= lon1_; ++i) {
       Eigen::MatrixXd a = Eigen::MatrixXd::Zero(nunk, nunk);
       Eigen::VectorXd b(nunk);
@@ -310,8 +333,9 @@ TEST_F(MajorSpeciesTest, BlockSweepMatchesADenseSolveOfTheSameSystem) {
           b(row) = scratch_->block_f(k, i, isp);
           for (int m = 1; m <= 3; ++m) {
             const int col_same = (k - lev0_) * 3 + (m - 1);
-            // pk 乘 x(k-1)，qk 乘 x(k)，rk 乘 x(k+1)。三个块的第 m 列都是「未知量
-            // 的那个物种」，所以列下标必须是 (层, m) 而不是行号。
+            // pk multiplies x(k-1), qk multiplies x(k), rk multiplies x(k+1).
+            // Column m of all three blocks corresponds to "species m of the
+            // unknown", so the column index must be (level, m) rather than row.
             if (k - 1 >= lev0_) {
               a(row, (k - 1 - lev0_) * 3 + (m - 1)) +=
                   scratch_->block_p(k, i, isp, m);
@@ -327,9 +351,11 @@ TEST_F(MajorSpeciesTest, BlockSweepMatchesADenseSolveOfTheSameSystem) {
       const Eigen::VectorXd x = a.partialPivLu().solve(b);
       for (int k = lev0_; k <= lev1_ - 1; ++k) {
         for (int isp = 1; isp <= 3; ++isp) {
-          // 氦那一行不比：步末 `he_upd = pshelb`（comp.F:923）把解出来的值整块覆写
-          // 掉了，scratch 里留着的是背景值。氦的方程仍然在这套系数里——它是这个
-          // 3(nlev-1) 未知量系统的第三组列，O2/O 两行能对上就已经把它算进去了。
+          // Skip the helium row: `he_upd = pshelb` at end of step (comp.F:923)
+          // overwrites the solved values wholesale, leaving background values in
+          // scratch. The helium equation is still part of these coefficients --
+          // it forms the third column group of this 3(nlev-1)-unknown system,
+          // so matching O2/O already proves it was included.
           if (isp == 3) continue;
           const int row = (k - lev0_) * 3 + (isp - 1);
           const double want = solved(isp, k, i);
@@ -342,26 +368,30 @@ TEST_F(MajorSpeciesTest, BlockSweepMatchesADenseSolveOfTheSameSystem) {
   }
 }
 
-// 氦的三件事一起判：步末那次 `he_upd = pshelb` 是整数组操作（连晕区一起写，
-// comp.F:923-926）、它覆写的是**解出来的那个值**、而最后归一化只留下 1e-16 量级的
-// 残影。判据故意做成双向的：把氦自己那一行方程灌成一个荒谬的源汇（它确实进了求解
-// ——qk 的氦行与 fk 的氦分量都读它），输出里的氦仍然只能是背景值；而 O2/O 两行
-// 必须动起来（同一个 3×3 块的逆把扰动传过去），否则「氦没动」只是因为谁都没读它。
-// he_nm 用的是平滑后的那个组合（0.025*(he_nm+he_upd)+0.95*he，he_upd=pshelb），
-// 它同样与氦方程无关——这也是 `henm_upd = pshelb` 那句其实被时间平滑整块覆写掉
-//（只剩晕区留着）的收据。
+// Verify three helium facts together: `he_upd = pshelb` at end of step is a
+// whole-array op (writing halos too, comp.F:923-926), it overwrites the
+// **solved** values, and final normalization leaves only a ~1e-16 residual.
+// The check is intentionally two-way: inject an absurd source/sink into helium's
+// own equation (which genuinely enters the solve -- both the He row of qk and
+// the He component of fk read it), yet output He must stay at background while
+// O2/O must move (the inverse of the same 3x3 block propagates the perturbation;
+// otherwise "He didn't move" could mean nobody read it). he_nm uses the
+// smoothed combination (0.025*(he_nm+he_upd)+0.95*he with he_upd=pshelb), so it
+// is likewise independent of the He equation -- confirming that `henm_upd =
+// pshelb` is completely overwritten by time smoothing (except in halos).
 TEST_F(MajorSpeciesTest, HeliumEquationIsSolvedButTheOutputIsTheBackground) {
   FillQuietBase();
   Advance();
   const std::vector<double> quiet = Snapshot();
-  // 平滑出来的那个氦的 n-1 层：he_nm(itp)=he(itp)=kHe，he_upd=pshelb。
+  // Smoothed n-1 helium level: he_nm(itp)=he(itp)=kHe, he_upd=pshelb.
   const double want_henm =
       constants_->DtsmoothDiv2() * (kHe + tiegcm::kPshelb) +
       constants_->Dtsmooth() * kHe;
 
-  // 氦那一行：给它自己的对角加一个大损失（qk 里是 -fs，所以 -3.0 往对角上加 +3）。
-  // 这足以改变整个 3×3 块的逆，又不至于把解推到「o2+o1+he>1」那种让归一分母真的
-  // 离开 1 的位形上——那样 he=pshelb/normalize 就不再是背景值，判据要另写。
+  // Helium row: add a large loss to its own diagonal (qk has -fs, so -3.0 adds
+  // +3 to the diagonal). Large enough to alter the whole 3x3 block inverse
+  // without pushing o2+o1+he > 1 and pulling the normalization denominator away
+  // from 1 (which would make he=pshelb/normalize depart from background).
   FillFs(kO2Loss, kO1Loss, kCross, kO2Prod, kO1Prod);
   for (int lat = lat0_; lat <= lat1_; ++lat) {
     for (int i = lon0_; i <= lon1_; ++i) {
@@ -377,7 +407,7 @@ TEST_F(MajorSpeciesTest, HeliumEquationIsSolvedButTheOutputIsTheBackground) {
   std::size_t moved = 0;
   for (std::size_t n = 0; n < quiet.size(); ++n) {
     const double reference = (n % 6 == 5) ? want_henm : tiegcm::kPshelb;
-    if (n % 6 == 2 || n % 6 == 5) {  // he 与 he_nm 那两个位置
+    if (n % 6 == 2 || n % 6 == 5) {  // he and he_nm slots
       EXPECT_NEAR(poisoned[n], quiet[n], 1.0e-12 * std::abs(quiet[n]))
           << "第 " << n << " 点的氦随氦方程变了 ⇒ 步末那次 pshelb 钳位没跑";
       EXPECT_NEAR(quiet[n], reference, 1.0e-12 * std::abs(reference))
@@ -389,12 +419,14 @@ TEST_F(MajorSpeciesTest, HeliumEquationIsSolvedButTheOutputIsTheBackground) {
   EXPECT_GT(moved, 0u) << "灌了氦的方程，O2/O1 却一点没动 ⇒ 氦那行根本没进块";
 }
 
-// comp.F:362 那句「EKS to account for TN(lev1)=missing」的三处特判：diff_fac 的
-// k==lev1 分支用 tn(lev1-1)、wks1 的 k==lev1-1 分支用 tn(k)=tn(lev1-1)、ep 的
-// k==lev1-1 分支干脆把热扩散项整条丢掉。三处的共同点是**都不读 tn(lev1)**。
-// fixture 把 tn 的顶层铺成一个独一无二的 6789 K，所以「改它输出逐位不动」就是
-// 这一条的收据；再用同一个扰动去改 tn(lev1-1)，输出必须动——否则上面那句只是
-// 「谁都没读任何 tn」。
+// The three special branches for "EKS to account for TN(lev1)=missing" at
+// comp.F:362: diff_fac's k==lev1 branch uses tn(lev1-1), wks1's k==lev1-1
+// branch uses tn(k)=tn(lev1-1), and ep's k==lev1-1 branch drops the thermal
+// diffusion term altogether. All three share the property of **never reading
+// tn(lev1)**. The fixture sets the top level of tn to a unique 6789 K, so
+// "modifying it leaves the output bitwise unchanged" proves this; applying the
+// same perturbation to tn(lev1-1) must move the output, otherwise "never read"
+// could just mean nothing reads tn at all.
 TEST_F(MajorSpeciesTest, NeverReadsTheMissingTopTemperatureLevel) {
   FillQuietBase();
   Advance();
@@ -415,8 +447,8 @@ TEST_F(MajorSpeciesTest, NeverReadsTheMissingTopTemperatureLevel) {
         << "第 " << n << " 点变了 ⇒ comp 读了 tn 的顶层（那个 missing 的槽）";
   }
 
-  // 同一个扰动换个位置：tn(lev1-1) 是 diff_fac(lev1)、wks1(k=lev1-1) 与
-  // flx00 都要读的，所以必须有反应。
+  // Same perturbation one level down: tn(lev1-1) is read by diff_fac(lev1),
+  // wks1(k=lev1-1), and flx00, so the output must change.
   for (int t = 0; t < 2; ++t) {
     for (int j = lat0_ - 2; j <= lat1_ + 2; ++j) {
       for (int i = lon0_ - 2; i <= lon1_ + 2; ++i) {
@@ -433,10 +465,12 @@ TEST_F(MajorSpeciesTest, NeverReadsTheMissingTopTemperatureLevel) {
   EXPECT_TRUE(changed) << "改 tn(lev1-1) 输出不动 ⇒ tn 整场都没进方程";
 }
 
-// xnmbar 在 comp 的形参表里（comp.F:2/38），但全树只有 enforce_n2 那段读它
-//（1004-1010 三行），而这份配置里 enforce_n2=.false.（input.F:321 的默认，namelist
-// 没写它）。所以它是一次都没被读的形参——改成 7 倍，输出必须逐位不动。
-// 同一段里 zpmid 也只被那段用，所以 N2 的对数外推整块不执行也是同一件事的另一面。
+// xnmbar is in comp's parameter list (comp.F:2/38), but in the entire tree only
+// the enforce_n2 block reads it (lines 1004-1010), and here enforce_n2=.false.
+// (input.F:321 default when omitted from namelist). So it is an unused
+// argument -- scaling it by 7x must leave output bitwise identical. In the same
+// block zpmid is only used there too, so the N2 log extrapolation is skipped as
+// the flip side of the same coin.
 TEST_F(MajorSpeciesTest, XnmbarIsAnArgumentThatIsNeverReadHere) {
   FillQuietBase();
   Advance();
@@ -460,11 +494,13 @@ TEST_F(MajorSpeciesTest, XnmbarIsAnArgumentThatIsNeverReadHere) {
   }
 }
 
-// 写入范围与时间层。comp 只写 o2/o1/he 与它们的 *_nm 在 itc 的
-// lon0:lon1×lat0:lat1（含属于本任务的周期列），itp 一个都不碰；Fortran 对
-// o2_upd/o1_upd 的那两次 mp_periodic_f3d 是注释掉的（comp.F:961-965），晕区留给
-// 下一步的 advance.F:501-502。唯一的例外是步末那次氦的整数组钳位——它连晕区与
-// he_nm 一起写，所以那两场的 itc 在范围外应当是 pshelb 而不是哨兵。
+// Write range and time levels. comp writes only o2/o1/he and their *_nm at itc
+// on lon0:lon1 x lat0:lat1 (including periodic columns owned by this task),
+// never touching itp; Fortran's two mp_periodic_f3d calls on o2_upd/o1_upd are
+// commented out (comp.F:961-965), leaving halos to advance.F:501-502 on the
+// next step. The sole exception is the whole-array helium clamp at end of step
+// -- it writes halos and he_nm too, so those two fields' itc outside the range
+// must be pshelb rather than sentinel.
 TEST_F(MajorSpeciesTest, WritesOnlyItcAndOnlyItsOwnColumnsExceptHelium) {
   FillQuietBase();
   PoisonItc();
@@ -477,7 +513,8 @@ TEST_F(MajorSpeciesTest, WritesOnlyItcAndOnlyItsOwnColumnsExceptHelium) {
     for (int i = lon0_ - 2; i <= lon1_ + 2; ++i) {
       const bool inside_lon = (i >= lon0_ && i <= lon1_);
       for (int k = lev0_; k <= lev1_; ++k) {
-        // itp 是输入层，写进去就等于把一步的成果当成下一步的过去。
+        // itp is the input time level; writing to it would overwrite the past
+        // state used for the next step.
         EXPECT_DOUBLE_EQ(state_->o2(k, i, j, itp), kO2)
             << "comp 改了 o2 的 itp @k=" << k << " i=" << i << " j=" << j;
         EXPECT_DOUBLE_EQ(state_->o1(k, i, j, itp), kO1)
@@ -495,7 +532,8 @@ TEST_F(MajorSpeciesTest, WritesOnlyItcAndOnlyItsOwnColumnsExceptHelium) {
           EXPECT_DOUBLE_EQ(state_->o1_nm(k, i, j, itc), kSentinel)
               << "comp 写了写入范围外的 o1_nm @k=" << k << " i=" << i
               << " j=" << j;
-          // 氦的两场在范围外是 pshelb：那是 `he_upd = pshelb` 的整数组语义。
+          // Both helium fields are pshelb out-of-range: whole-array semantics of
+          // `he_upd = pshelb`.
           EXPECT_DOUBLE_EQ(state_->he(k, i, j, itc), tiegcm::kPshelb)
               << "范围外的 he 不是 pshelb ⇒ 步末那次整数组钳位不是整数组 @k="
               << k << " i=" << i << " j=" << j;
@@ -511,21 +549,28 @@ TEST_F(MajorSpeciesTest, WritesOnlyItcAndOnlyItsOwnColumnsExceptHelium) {
       }
     }
   }
-  // 别的场一位都不许动：tn 的 itc 还是 fixture 铺的那个常场，n2（State 的那一份
-  // 由 addiag 写）不在 comp 的写入名单里——comp.F:979 的 n2 是它的局部量。
+  // No other field may be touched by a single bit: tn's itc remains the constant
+  // field set by the fixture, and n2 (State's copy is written by addiag) is not
+  // in comp's write list -- n2 at comp.F:979 is local.
   EXPECT_DOUBLE_EQ(state_->tn(3, lon0_, lat0_, state_->itc), kTn);
 }
 
-// 非负下限、时间平滑与归一这三段（comp.F:943-1034）的合成判据：测试自己按源码
-// 顺序重算一遍，与内核写进 State 的结果**逐位**比。重算用的是 scratch 里那份没被
-// 钳位、没被归一的解（滤波被 fixture 关掉了），所以这条把三件事一次钉住：
-//   · 下限用的数是 comp 的 1e-9（comp.F:95），不是 minor 的 1e-12；
-//   · 顺序是「先时间平滑、再钳位、再归一」——平滑用的是**未钳位**的解，而
-//     钳位之后的值才进 n2 = 1-o2-o1-he 与那个归一分母；
-//   · 归一是除法（`o2 = o2/normalize`），不是乘一个预先算好的倒数，且两组场各自
-//     用自己的分母。
-// 位位相等是成立的：重算把同样的算术按同样的次序做了一遍。驱动取一个明显过量
-// 的负产生，让若干点真的落到下限上（否则第一条判不出东西，计数断言就是兜底）。
+// Composite check of the non-negative floor, time smoothing, and normalization
+// blocks (comp.F:943-1034): the test recomputes the sequence from source order
+// and compares **bitwise** against what the kernel wrote to State. Recomputation
+// uses the unclamped, unnormalized solution saved in scratch (filtering is
+// disabled by the fixture), pinning down three invariants at once:
+//   - the floor is comp's 1e-9 (comp.F:95), not minor's 1e-12;
+//   - order is "time-smooth first, then clamp, then normalize" -- smoothing uses
+//     the **unclamped** solution, whereas clamped values feed into
+//     n2 = 1-o2-o1-he and the normalization denominator;
+//   - normalization divides (`o2 = o2/normalize`) rather than multiplying by a
+//     precomputed reciprocal, and each of the two field groups uses its own
+//     denominator.
+// Bitwise equality holds because recomputation performs the exact same
+// arithmetic in the same order. Forcing uses a noticeably excessive negative
+// production so several points actually hit the floor (otherwise the first
+// invariant is untested, backed by the count assertion).
 TEST_F(MajorSpeciesTest, FloorThenSmoothThenNormalizeReproducesBitForBit) {
   FillQuietBase();
   FillFs(kO2Loss, kO1Loss, kCross, -5.0, -5.0);
@@ -585,10 +630,11 @@ TEST_F(MajorSpeciesTest, FloorThenSmoothThenNormalizeReproducesBitForBit) {
   EXPECT_GT(floored, 0) << "没有一个点被钳到下限 ⇒ 这个位形没驱动出负值";
 }
 
-// 时间平滑的两个权重（comp.F:945-950）：n-1 层的新值是
-// dtsmooth_div2*(旧 n-1 + 本步解) + dtsmooth*本步读的那个 itp，两个数是 0.025 与
-// 0.95（cons.F 的 dtsmooth=0.95）。这里把「0.5/0.5」那种读法与「丢了 itp 那一项」
-// 两种写法都排除掉：它取的是**同一层**的 o2(itp)，与 o2nm_upd 的写法不同名。
+// Two time-smoothing weights (comp.F:945-950): the new n-1 value is
+// dtsmooth_div2*(old n-1 + step solution) + dtsmooth*itp read by this step,
+// i.e. 0.025 and 0.95 (dtsmooth=0.95 in cons.F). Here we rule out both
+// "0.5/0.5" and "dropping the itp term": it reads o2(itp) at the **same
+// level**, whose name differs from o2nm_upd.
 TEST_F(MajorSpeciesTest, TimeSmoothingUsesTheTwoNamedWeights) {
   FillQuietBase();
   Advance();
@@ -602,12 +648,14 @@ TEST_F(MajorSpeciesTest, TimeSmoothingUsesTheTwoNamedWeights) {
   for (int j = lat0_; j <= lat1_; ++j) {
     for (int i = lon0_; i <= lon1_; ++i) {
       for (int k = lev0_; k <= lev1_ - 1; ++k) {
-        // 本步的解（未钳位、未归一的那一份）就在 scratch 里，滤波被 fixture 关掉了。
+        // This step's solution (unclamped, unnormalized) is in scratch;
+        // filtering is disabled by the fixture.
         const double want =
             dts2 * (state_->o2_nm(k, i, j, itp) + scratch_->o2_upd(k, i, j)) +
             dts * state_->o2(k, i, j, itp);
-        // 归一那一步给 o2nm_upd 乘的是 1/normalize（≈1，差 1 ulp 量级），所以判
-        // 相对 1e-12；而「丢权重」的两种写法都差着 1e-1 量级，抓得住。
+        // Normalization multiplies o2nm_upd by 1/normalize (~1, ~1 ulp diff), so
+        // check relative 1e-12; either weight-dropping bug differs by ~1e-1 and
+        // is easily caught.
         EXPECT_NEAR(state_->o2_nm(k, i, j, itc), want, 1.0e-12 * std::abs(want))
             << "时间平滑的权重不对 @k=" << k << " i=" << i << " j=" << j;
         const double half =
@@ -625,10 +673,11 @@ TEST_F(MajorSpeciesTest, TimeSmoothingUsesTheTwoNamedWeights) {
   }
 }
 
-// filter_o2o 的两件事：它被调了**三次**（O2、O1、He 各一次，comp.F:931-933），
-// 每次都是 order 1（comp.F:1132 传进 ringfilter 的那个 4 号实参，不是 dt/duv/minor
-// 的 3）与 kLinear（name 是 'O2O'，不是 'OPLUS'）。阶数写成 3 不报错，只会把极区
-// 的纬圈多压掉两阶。
+// Two facts about filter_o2o: it is called **three times** (once each for O2,
+// O1, He, comp.F:931-933), each time with order 1 (the 4th argument passed to
+// ringfilter at comp.F:1132, not 3 as in dt/duv/minor) and kLinear (name is
+// 'O2O', not 'OPLUS'). Passing order 3 does not error; it just over-damps two
+// extra harmonics on polar latitude circles.
 TEST_F(MajorSpeciesTest, FiltersThreeFieldsAtOrderOneLinear) {
   FillQuietBase();
   std::vector<std::pair<int, int>> seen;
@@ -636,9 +685,11 @@ TEST_F(MajorSpeciesTest, FiltersThreeFieldsAtOrderOneLinear) {
   env.filter = [&seen, this](Field<3>* f, const int order,
                              const RingFilterKind kind) {
     seen.emplace_back(order, static_cast<int>(kind));
-    // 回调收到的是**整圈经度**的那份暂存（FilterRing 先把本任务的列抄进
-    // circle(lev0:lev1, 1:nlonp4, lat0:lat1) 再调），纬度仍是本任务那一段。
-    // np=1 时两者重合，所以这条要在 np16 那档才判得出「谁被收起来了」。
+    // The callback receives the **full-circle longitude** staging buffer
+    // (FilterRing first gathers this task's columns into
+    // circle(lev0:lev1, 1:nlonp4, lat0:lat1) before calling), while latitude
+    // remains this task's slice. For np=1 the two coincide, so only np16
+    // distinguishes what was gathered.
     EXPECT_EQ(f->Origin()[0], lev0_);
     EXPECT_EQ(f->Origin()[1], 1);
     EXPECT_EQ(f->Origin()[2], lat0_);
@@ -655,9 +706,11 @@ TEST_F(MajorSpeciesTest, FiltersThreeFieldsAtOrderOneLinear) {
   }
 }
 
-// 极区带内/带外的分界：环滤波只动 nlat_filter 圈内（ringfilter.F:38 那句
-// `if (nchnk==0) return`），带外必须逐位不动。经度常场上滤波是恒等操作，所以
-// 这里先把 o2 铺一条经度上的起伏。O2 与 O1 两条都判；氦不参与（它是常场 pshelb）。
+// In-band vs out-of-band boundary at the poles: ring filtering only touches
+// latitudes within nlat_filter circles (`if (nchnk==0) return` at
+// ringfilter.F:38), leaving out-of-band values bitwise unchanged. On a
+// longitude-constant field the filter is an identity op, so we seed o2 with a
+// zonal ripple first. Checks O2 and O1; He is excluded (constant pshelb).
 TEST_F(MajorSpeciesTest, FilterTouchesOnlyThePolarBands) {
   FillQuietBase();
   RippleInLongitude();
@@ -698,9 +751,11 @@ TEST_F(MajorSpeciesTest, FilterTouchesOnlyThePolarBands) {
       }
     }
   }
-  // 带只在两极附近，np=16 的分解里中间那些任务一行带内都没有；「这条判得出东西」
-  // 与「滤波真的动了带内的值」都得跨任务归约之后才成立。带外逐位不动那条是本地
-  // 判据，上面已经按每个任务自己的纬度判过了。
+  // Polar bands exist only near the poles, so in np=16 decomposition middle
+  // tasks have zero in-band rows; both "this test sees something" and "the
+  // filter actually changed in-band values" require cross-task reduction. The
+  // bitwise-unchanged out-of-band check is local and already verified per task
+  // above.
   int total_bands = 0;
   int any_changed = 0;
   ASSERT_EQ(
@@ -724,27 +779,29 @@ TEST(EnforceN2Column, HandComputedExtrapolationMatchesFormula) {
   EXPECT_DOUBLE_EQ(n2[2], 0.008);
   EXPECT_DOUBLE_EQ(n2[3], 0.00021333333333333306);
   EXPECT_DOUBLE_EQ(n2[4], 5.6888888888888723e-06);
-  // 全列 ≥0.01：不触发，原样返回。
+  // Full column >= 0.01: not triggered, returned unchanged.
   std::vector<double> calm = {0.5, 0.4, 0.3, 0.2, 0.1};
   tiegcm::EnforceN2Column(calm, xn, zp, 0.5, 1.0 / 28.0, 1, 5);
   EXPECT_DOUBLE_EQ(calm[2], 0.3);
   EXPECT_DOUBLE_EQ(calm[4], 0.1);
-  // 触发点在顶层：上面没有格子可改，原样返回。
+  // Trigger at top level: no cells above to modify, returned unchanged.
   std::vector<double> edge = {0.5, 0.4, 0.3, 0.2, 0.005};
   tiegcm::EnforceN2Column(edge, xn, zp, 0.5, 1.0 / 28.0, 1, 5);
   EXPECT_DOUBLE_EQ(edge[4], 0.005);
 }
 
 TEST_F(MajorSpeciesTest, EnforceN2OffEqualsOnWhenNeverTriggered) {
-  // 同一份输入开和关各跑一遍：关时输出逐位相同（XnmbarIsAnArgumentThatIsNeverReadHere
-  // 已覆盖），开时 xnmbar 缩放必须动输出（enforce_n2 那段读它）。
+  // Run the same input with enforce_n2 off and on: when off, output is bitwise
+  // identical (covered by XnmbarIsAnArgumentThatIsNeverReadHere); when on,
+  // scaling xnmbar must change output (the enforce_n2 branch reads it).
   FillQuietBase();
   MajorSpeciesEnvironment base = Env();
   base.enforce_n2 = false;
   tiegcm::AdvanceMajorSpecies(base, *fs_, scratch_.get(), *work_,
                               state_.get());
   const std::vector<double> off = Snapshot();
-  // 开关打开但 xnmbar 不变：与关同值（开关本身不改数，只是允许读 xnmbar）。
+  // Switch enabled with xnmbar unchanged: matches off (the flag itself changes
+  // no values, it only allows reading xnmbar).
   MajorSpeciesEnvironment on = Env();
   on.enforce_n2 = true;
   tiegcm::AdvanceMajorSpecies(on, *fs_, scratch_.get(), *work_, state_.get());
@@ -756,8 +813,9 @@ TEST_F(MajorSpeciesTest, EnforceN2OffEqualsOnWhenNeverTriggered) {
 }
 
 TEST_F(MajorSpeciesTest, EnforceN2SwitchChangesOutputWhenTriggered) {
-  // 把上半层的 O2 产生项调大，迫使高层 n2<0.01 触发 enforce 分支
-  //（下半层保持 n2~0.7，ktop 落在中间；全层触发会撞上 ktop==lev0 的保护）。
+  // Boost upper-half O2 production to force upper-level n2<0.01 and trigger
+  // the enforce branch (lower half stays near n2~0.7 so ktop lands in the
+  // middle; triggering the whole column would hit the ktop==lev0 guard).
   FillQuietBase();
   const int kmid = (lev0_ + lev1_) / 2;
   for (int lat = lat0_; lat <= lat1_; ++lat) {
@@ -793,8 +851,9 @@ bool changed = false;
     }
   }
   EXPECT_TRUE(changed) << "enforce 开了输出却逐位不动：分支没跑起来";
-  // 对照：关着时把 xnmbar 置零也不该动输出（solver 在此不读它；
-  // 若动了，说明 solver 也吃 xnmbar，下面的归因就不干净）。
+  // Control: when off, zeroing xnmbar must not move output (the solver does not
+  // read it here; if output changed, the solver would also be consuming xnmbar
+  // and the attribution below would be tainted).
   FillQuietBase();
   for (int t = 0; t < 2; ++t) {
     for (int j = lat0_ - 2; j <= lat1_ + 2; ++j) {
@@ -822,9 +881,10 @@ bool changed = false;
     EXPECT_DOUBLE_EQ(offzero[n], plain[n])
         << "第 " << n << " 个值变了：solver 本身读 xnmbar，下面的归因不干净";
   }
-  // 开着时把 xnmbar 置零必须动输出（enforce 那段读它：log(0) 给出 NaN）。
-  // 均匀缩放会因吸收和恒等式而不可见，置零则必然可见；对照组已证 solver 无视
-  // xnmbar，所以这里的差异只能来自 enforce。
+  // When on, zeroing xnmbar must move output (enforce reads it: log(0) yields
+  // NaN). Uniform scaling is invisible due to absorption and cancellation
+  // identities, whereas zeroing is guaranteed visible; the control above proved
+  // the solver ignores xnmbar, so the difference can only come from enforce.
   FillQuietBase();
   for (int t = 0; t < 2; ++t) {
     for (int j = lat0_ - 2; j <= lat1_ + 2; ++j) {

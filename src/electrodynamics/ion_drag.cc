@@ -55,8 +55,10 @@ void ComputeIonDrag(const Grid& grid, const State& input, const int time_level,
   double* __restrict__ p_lam1t = lam1t_buf.data();
   double* __restrict__ p_lam2t = lam2t_buf.data();
 
-  // 直接按连续列（ColumnK）计算电导率、离子拖曳与高纬湍流加热，省去 14 场转置输入、
-  // 26 个每纬堆分配与 10 场转置回写；log10 走 AVX2 Log10_4。
+  // Compute conductivity, ion drag, and high-latitude Joule/turbulent heating
+  // directly along contiguous columns (ColumnK), avoiding 14 transposed field
+  // inputs, 26 per-latitude heap allocations, and 10 transposed write-backs;
+  // log10 uses AVX2 Log10_4.
   for (int j = lat0; j <= lat1; ++j) {
     for (int i = lon0; i <= lon1; ++i) {
       const std::size_t mx = magnetic.Idx(InteriorLon(i, magnetic.nlon), j);

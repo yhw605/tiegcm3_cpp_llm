@@ -46,7 +46,8 @@ BoundaryMix LowerBoundaryMix(double dz) {
   return mix;
 }
 
-// 把 n 个 exp(-x) 写成 y。满 4 个走 AVX2 libmvec，尾巴仍用标量 std::exp（避免 AVX-512 降频）。
+// Write n values of exp(-x) into y. Process chunks of 4 via AVX2 libmvec, and
+// keep the tail on scalar std::exp (avoids AVX-512 frequency downclocking).
 void ExpNegInto(const double* x, double* y, int n) {
   int t = 0;
   for (; t + 4 <= n; t += 4) {
@@ -89,7 +90,8 @@ void SolarHeating(const DerivedConstants& constants,
   const double srb_scale = (1.0 + 0.11 * (f107 - 65.0) / 165.0) * sfeps;
   const double avo_rinv_o2 = constants.Avo() * rinv_o2;
 
-  // 主段（22 档）与源段（15 档）的波段常数一次外提到列循环外。
+  // Hoist bin constants for the main (22 bins) and source (15 bins) bands once
+  // outside the column loop.
   constexpr int kEuvBins = SolarSpectrum::kBins - SolarSpectrum::kSrcBins;
   constexpr int kSrc = SolarSpectrum::kSrcBins;
   double sig_o2[kEuvBins], sig_o[kEuvBins], sig_n2[kEuvBins];
@@ -139,8 +141,9 @@ void SolarHeating(const DerivedConstants& constants,
     src_hwd[bin] = kHc * spectrum.src_wavelength_inv[w] - kDo22;
   }
 
-  // 四遍循环合并为按列单遍（界面混合比留在 456 B L1 列缓冲，qtot/rj/sco2/dens
-  // 每列只读写一次，且尾巴层同步加上夜侧跳过）。
+  // Fuse the four passes into a single column-wise pass (interface mixing ratios
+  // stay in a 456 B L1 column buffer, qtot/rj/sco2/dens are read/written once
+  // per column, and nightside skipping applies to the tail levels as well).
   for (int i = lon0; i <= lon1; ++i) {
     const double ecl = (eclipse_factor != nullptr) ? eclipse_factor[i] : 1.0;
     const double* __restrict__ p_o2 =

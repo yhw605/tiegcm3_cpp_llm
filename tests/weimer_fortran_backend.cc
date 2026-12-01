@@ -2,9 +2,10 @@
 
 #include "weimer.h"
 
-// 过渡 Fortran 后端（测试专用）：调用 cpp/fortran/wei05sc_ref.F90 的 bind(C)
-// 入口。生产库不再链接 Fortran（§7 wei05sc 断链），此文件只活在测试目标里
-// （apex 的 test_apexbackend 同模式）。
+// Transitional Fortran backend (test-only): calls the bind(C) entry points
+// in cpp/fortran/wei05sc_ref.F90. The production library no longer links
+// Fortran (§7 wei05sc unlink), so this file lives only in test targets
+// (same pattern as test_apexbackend for apex).
 extern "C" {
 
 void tiegcm_wei_init(const double* bndya, const double* ex_bndy,

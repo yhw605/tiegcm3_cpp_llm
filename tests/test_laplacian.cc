@@ -55,7 +55,8 @@ TEST(SpectralLaplacian, ConstantFieldIsZeroAndAWaveMatchesFortran) {
     constant_worst =
         std::max(constant_worst, std::abs(out[k] - constant_ref[k]));
   }
-  // n=0 的特征值是 0，常数场的拉普拉斯应当只剩谱截断和 FFT 的舍入。
+  // The n=0 eigenvalue is 0; the Laplacian of a constant field should leave only
+  // spectral truncation and FFT roundoff.
   EXPECT_LT(max_abs, 1.0e-6);
   EXPECT_LT(constant_worst, 1.0e-12);
 

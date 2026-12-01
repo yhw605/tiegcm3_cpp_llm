@@ -1,6 +1,7 @@
-// MPI 测试二进制的 main：MPI 必须在 GoogleTest 之前初始化，
-// 且每个 rank 都要跑完整的测试列表（集合通信不能只发生在部分 rank 上）。
-// 需要它的测试用 tiegcm_add_gtest(... MAIN mpi_main) 而不是 gtest_main。
+// main for MPI test binaries: MPI must be initialized before GoogleTest,
+// and every rank must run the full test list (collective communication cannot
+// occur on only a subset of ranks). Tests requiring this use
+// tiegcm_add_gtest(... MAIN mpi_main) instead of gtest_main.
 #include <gtest/gtest.h>
 
 #include <mpi.h>

@@ -1,4 +1,5 @@
-// aurora.F 的非 AMIE 分支。期望值是独立算出来的字面量，不从被测函数再推一遍。
+// Non-AMIE branch of aurora.F. Expected values are independently computed
+// literals rather than re-derived from the function under test.
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -53,7 +54,7 @@ TEST(AuroraCons, Power18Ctpoten30By0MatchesTheLiterals) {
   EXPECT_DOUBLE_EQ(p.ree, 3.0263437234030782e-01);
   EXPECT_DOUBLE_EQ(p.h0, 5.1094513852134003e-02);
   EXPECT_DOUBLE_EQ(p.rh, 1.9726729291204095e-01);
-  // 参考文件 sech_3h_noE.nc 的 8 帧：e1/e2/h1/h2/alfac/ec/alfad/ed。
+  // 8 frames from reference file sech_3h_noE.nc: e1/e2/h1/h2/alfac/ec/alfad/ed.
   EXPECT_DOUBLE_EQ(p.e1, 1.5953437238818501e+00);
   EXPECT_DOUBLE_EQ(p.e2, 2.98);
   EXPECT_DOUBLE_EQ(p.h1, 2.35);
@@ -90,7 +91,7 @@ TEST(AuroraCons, Theta0AndPhidMatchHeelis) {
   EXPECT_DOUBLE_EQ(oval.phid[0], heelis.phid[0]);
   EXPECT_DOUBLE_EQ(oval.phid[1], heelis.phid[1]);
 
-  // by=20 被 HEELIS 限到 7，两边必须同一限幅。
+  // by=20 is clamped to 7 by HEELIS; both sides must clamp identically.
   const auto clamped = AuroraConsHeelis(30.0, 20.0, true);
   const AuroraOval limited = AuroraConsOval(18.0, 30.0, 20.0, true);
   EXPECT_DOUBLE_EQ(limited.phid[0], clamped.phid[0]);
@@ -110,8 +111,9 @@ TEST(Aion, UnitColumnMatchesTheRobleCoefficients) {
   EXPECT_DOUBLE_EQ(so2[0], 5.0015493842112091e-01);
 }
 
-// 5° 网格 j=1 的地理纬是 -87.5°（算电离），j=18 是 -2.5°（不算）。
-// 两处磁纬都放在 71°、磁经与太阳经度都是 0，qteaur 的字面量是同一条。
+// On the 5 deg grid, j=1 is geographic lat -87.5 deg (ionization active) and
+// j=18 is -2.5 deg (inactive). Both are placed at magnetic lat 71 deg, mag lon
+// 0, and solar lon 0, giving the same qteaur literal.
 TEST(ApplyAurora, IonsStartAtThirtyDegreesAndQteaurIsEverywhere) {
   const Grid grid = CoarseGrid();
   ASSERT_NEAR(grid.Glat(1), -87.5, 1e-12);
@@ -154,7 +156,8 @@ TEST(ApplyAurora, IonsStartAtThirtyDegreesAndQteaurIsEverywhere) {
   ApplyAurora(constants, grid, state, level, magnetic, forcing, 1,
               grid.Nlevp1(), 3, 3, 18, 18, &work);
   EXPECT_DOUBLE_EQ(work.qteaur(3, 18), -6.9999992739630616e+08);
-  // 30° 以下不算电离，五张通量面仍然写。NFLUX = EFLUX / (fac_p2e * ALFA)。
+  // Below 30 deg, ionization is skipped while all five flux surfaces are still
+  // written. NFLUX = EFLUX / (fac_p2e * ALFA).
   EXPECT_GT(work.alfa(3, 18), 0.0);
   EXPECT_GT(work.eflux(3, 18), 0.0);
   EXPECT_DOUBLE_EQ(work.nflux(3, 18),
@@ -182,7 +185,7 @@ TEST(ApplyAurora, IonsStartAtThirtyDegreesAndQteaurIsEverywhere) {
   EXPECT_GT(work.qo2p(4, 3, 1), 0.0);
   EXPECT_DOUBLE_EQ(work.qnp(4, 3, 1), (0.22 / 0.7) * qn2p);
   EXPECT_DOUBLE_EQ(work.qtef(4, 3, 1), 1.57 * qn2p);
-  // 低纬那一列没有被第二次调用碰到。
+  // The low-latitude column was untouched by the second call.
   EXPECT_DOUBLE_EQ(work.qo2p(4, 3, 18), 0.0);
 }
 

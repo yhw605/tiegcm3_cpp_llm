@@ -138,7 +138,7 @@ void NewtonCooling(const DerivedConstants& constants, const Grid& grid,
       p_co2[n] = co2_cool;
       p_nocool[n] = no_cool;
     }
-    // newton.F:126-127：顶层抄 lev1-1，再交给 mkdiag。
+    // newton.F:126-127: copy lev1-1 to top level before handing to mkdiag.
     work->co2_cool(lev1, i, lat) = work->co2_cool(lev1 - 1, i, lat);
     work->no_cool(lev1, i, lat) = work->no_cool(lev1 - 1, i, lat);
   }
@@ -187,7 +187,7 @@ void NewtonAtomicOxygen(const DerivedConstants& constants, const Grid& grid,
     const double avo = constants.Avo();
     const double rO1 = constants.RmassInvO1();
     int k = lev0;
-    // exp 参数只有两种（-228/tn 用两次，-325/tn 用两次），批量一次复用。
+    // Only two distinct exp arguments (-228/tn and -325/tn, each used twice); batch once and reuse.
     for (; k + 4 - 1 <= lev1 - 1; k += 4) {
       double a1[4], a2[4], tnl[4], o1l[4];
       for (int t = 0; t < 4; ++t) {

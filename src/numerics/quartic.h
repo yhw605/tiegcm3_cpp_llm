@@ -8,31 +8,35 @@
 
 namespace tiegcm {
 
-// elden.F:246-330 的 vquart 的标量版：求
-//   a4*x^4 + 4*a3*x^3 + 6*a2*x^2 + 4*a1*x + a0 = 0
-// 的那个正实根。这是 Ferrari 法的一个专门化写法，不是通用四次方程求解器——它
-// 假定实系数、四个根全为实数、且恰有一个为正（电子密度满足的这个方程就长这
-// 样），拿它去解任意四次式没有意义。
+// Scalar version of vquart from elden.F:246-330: finds the unique positive
+// real root of
+//   a4*x^4 + 4*a3*x^3 + 6*a2*x^2 + 4*a1*x + a0 = 0.
+// This is a specialized Ferrari formulation, not a general quartic solver — it
+// assumes real coefficients, four real roots, and exactly one positive root
+// (which holds for the electron-density equation); applying it to arbitrary
+// quartics makes no sense.
 //
-// 逐句照搬，包括三处 delta<=0 的分支与最后的 sign。唯一需要说明的是那个复数
-// 立方根：Fortran 的 Z**(1/3) 取 exp((1/3)*log(Z)) 的主值，log 的虚部落在
-// (-π, π]，与 std::pow(std::complex, double) 是同一定义；虚部写成 cmplx(x) 的
-// +0 而不是 -0 是有意义的——底数落在负实轴时它决定主值取哪一支，所以这里用
-// std::complex<double>(x, 0.0) 保持同一个正零。
+// Translated line by line, including the three delta<=0 branches and the final
+// copysign. Note on the complex cube root: Fortran's Z**(1/3) takes the principal
+// branch exp((1/3)*log(Z)) with Im(log) in (-pi, pi], matching
+// std::pow(std::complex, double); writing +0 rather than -0 for the imaginary
+// part in cmplx(x) matters because it selects the branch when the base lies on
+// the negative real axis, so +0.0 is preserved here.
 [[nodiscard]] inline double QuarticPositiveRoot(double a0, double a1, double a2,
                                                 double a3, double a4) {
-  // w1 = ch, w2 = cg（elden.F:275-281）
+  // w1 = ch, w2 = cg (elden.F:275-281)
   double w1 = -(a4 * a0 - 4.0 * a3 * a1 + 3.0 * a2 * a2) / 12.0;
   double w2 = (a4 * (a2 * a0 - a1 * a1) - a3 * (a3 * a0 - a1 * a2) +
                a2 * (a3 * a1 - a2 * a2)) /
               4.0;
 
-  // root = rlam = -2*Re[(0.5*(cg + sqrt(cg^2+4*ch^3)))^(1/3)]（elden.F:285-286）。
-  // 解析实/复立方根实部，避免 std::pow(complex, 1/3) 的 hypot/pow/sin 开销：
-  //   D = w2^2 + 4*w1^3 >= 0 时 base = 0.5*(w2+sqrt(D)) 为实数（虚部 +0），
-  //     base >= 0 -> cbrt(base)；base < 0 -> cbrt(-base)*cos(pi/3) = 0.5*cbrt(-base)。
-  //   D < 0 时 w1 < 0 且 |base| = sqrt(0.25*(w2^2 - D)) = (-w1)^(3/2)，
-  //     故 |base|^(1/3) = sqrt(-w1)，Re = sqrt(-w1)*cos(atan2(sqrt(-D), w2)/3)。
+  // root = rlam = -2*Re[(0.5*(cg + sqrt(cg^2+4*ch^3)))^(1/3)] (elden.F:285-286).
+  // Evaluate Re of the real/complex cube root analytically to avoid
+  // std::pow(complex, 1/3)'s hypot/pow/sin overhead:
+  //   D = w2^2 + 4*w1^3 >= 0: base = 0.5*(w2+sqrt(D)) is real (imag +0),
+  //     base >= 0 -> cbrt(base); base < 0 -> cbrt(-base)*cos(pi/3) = 0.5*cbrt(-base).
+  //   D < 0: w1 < 0 and |base| = sqrt(0.25*(w2^2 - D)) = (-w1)^(3/2),
+  //     so |base|^(1/3) = sqrt(-w1), Re = sqrt(-w1)*cos(atan2(sqrt(-D), w2)/3).
   const double d_val = w2 * w2 + 4.0 * w1 * w1 * w1;
   double re_cbrt;
   if (d_val >= 0.0) {
@@ -44,19 +48,19 @@ namespace tiegcm {
   }
   const double root = -2.0 * re_cbrt;
 
-  // P = sqrt(a4*rlam + a3^2 - a4*a2)（elden.F:290-295），下面 w1 就是 P
+  // P = sqrt(a4*rlam + a3^2 - a4*a2) (elden.F:290-295); w1 holds P below.
   double delta = a4 * root + a3 * a3 - a4 * a2;
   w1 = delta <= 0.0 ? 0.0 : std::sqrt(delta);
 
-  // Q = sqrt((2*rlam + a2)^2 - a4*a0)（elden.F:299-304），下面 w2 就是 Q
+  // Q = sqrt((2*rlam + a2)^2 - a4*a0) (elden.F:299-304); w2 holds Q below.
   delta = (2.0 * root + a2) * (2.0 * root + a2) - a4 * a0;
   w2 = delta <= 0.0 ? 0.0 : std::sqrt(delta);
 
-  // PQ = 2*a3*rlam + a3*a2 - a4*a1，然后 P = sign(P, Q*PQ)（elden.F:308-313）
+  // PQ = 2*a3*rlam + a3*a2 - a4*a1, then P = sign(P, Q*PQ) (elden.F:308-313).
   const double pq = 2.0 * a3 * root + a3 * a2 - a4 * a1;
   w1 = std::copysign(w1, w2 * pq);
 
-  // w3 = P - a3，最后再开一次方（elden.F:317-326）
+  // w3 = P - a3, then one final square root (elden.F:317-326).
   const double w3 = w1 - a3;
   delta = w3 * w3 - a4 * (a2 + 2.0 * root - w2);
   if (delta <= 0.0) {
@@ -65,8 +69,10 @@ namespace tiegcm {
   return (w3 + std::sqrt(delta)) / a4;
 }
 
-// 4 路批量版 QuarticPositiveRoot：四次方程四个实根时判别式 d_val < 0 占绝大多数
-// 格点，全负快路径用 libmvec Atan4 + Cos4 与 AVX2 sqrt 向量化，避免每格标量 atan2/cos。
+// 4-way batched QuarticPositiveRoot: when the quartic has four real roots, the
+// discriminant d_val < 0 holds at almost all grid points; the all-negative fast
+// path vectorizes via libmvec Atan4 + Cos4 and AVX2 sqrt, avoiding per-point
+// scalar atan2/cos.
 inline void QuarticPositiveRoot4(const double a0[4], const double a1[4],
                                  const double a2[4], const double a3[4],
                                  const double a4[4], double out[4]) {

@@ -17,7 +17,8 @@ struct ImfSample {
   double swden = 0;
 };
 
-// 哪些分量必须来自文件。用户写了常值或时间序列的分量不查缺测，也不覆盖。
+// Which components must come from the file. Components supplied by the user as
+// constants or time series are neither checked for missing data nor overwritten.
 struct ImfNeed {
   bool bx = false;
   bool by = false;
@@ -38,23 +39,25 @@ struct ImfTable {
 [[nodiscard]] std::expected<ImfTable, std::string> LoadImf(
     const std::filesystem::path& path);
 
-// imf.F getimf。日期超出文件范围就失败。缺测只对 need 里为真的分量失败。
-// 文件用 NaN 当填充值时也算缺测（params.F 的 spval 带同样算）。
+// getimf from imf.F. Fails if date is outside the file range. Missing data fails
+// only for components with `need` set to true. NaN fill values in the file also
+// count as missing (as does params.F's spval band).
 [[nodiscard]] std::expected<ImfSample, std::string> SampleImf(
     const ImfTable& table, int year, int day, int ut_sec, ImfNeed need);
 
-// 已经折成秒的时间序列点。秒的口径与 ModelTime::Seconds 相同。
+// Time-series point already converted to seconds, matching ModelTime::Seconds.
 struct TimedValue {
   std::int64_t seconds = 0;
   double value = 0;
 };
 
-// advance.F set_index。越过末点用末点。interpolate 为假时取左端点。夹不住就失败。
+// set_index from advance.F. Clamps past the final point to the final point;
+// takes the left endpoint when `interpolate` is false; fails if unbracketed.
 [[nodiscard]] std::expected<double, std::string> InterpIndex(
     const std::vector<TimedValue>& series, std::int64_t msecs,
     bool interpolate);
 
-// util.F hp_from_bz_swvel。返回值已经乘过 fac=2，并有 2.5 的下限。
+// hp_from_bz_swvel from util.F. Return value already includes fac=2 and a 2.5 floor.
 [[nodiscard]] double HpFromBzSwvel(double bz, double swvel);
 
 }  // namespace tiegcm

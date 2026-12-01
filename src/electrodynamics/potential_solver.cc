@@ -16,14 +16,16 @@
 
 namespace tiegcm {
 
-// `sparse` 那一格（np16 每步 0.017–0.019 秒，而且十六个 rank 都在解同一个矩阵）里
-// 想知道：三元数装配、稀疏矩阵成形、SuperLU 的符号分解、数值分解、回代各值多少。
-// 只有 TIEGCM_PHASE_TIMING=1 才读时钟。
+// Breakdown within `sparse` (0.017-0.019 s/step on np16, with all 16 ranks
+// solving the same matrix): measure triplet assembly, sparse matrix formation,
+// and SuperLU symbolic factorization, numeric factorization, and back-substitution.
+// Clock is only read when TIEGCM_PHASE_TIMING=1.
 PhaseProbe g_sparse_probe("sparse", {"assemble", "analyze", "factor", "solve"});
 
 namespace {
-// 稀疏结构指纹（FNV-1a）：行列数、非零元个数、每列的下标序列。模板不变则每步同键；
-// 代价是一个 O(nnz) 的整数循环，比 analyzePattern 便宜两个数量级。
+// Sparsity pattern fingerprint (FNV-1a): row/column counts, nnz, and per-column
+// index sequences. Identical key across steps when the stencil pattern is fixed;
+// costs one O(nnz) integer loop, two orders of magnitude cheaper than analyzePattern.
 std::uint64_t PatternKey(const Eigen::SparseMatrix<double>& A) {
   std::uint64_t h = 14695981039346656037ull;
   auto mix = [&h](std::uint64_t v) {
@@ -46,13 +48,13 @@ std::uint64_t PatternKey(const Eigen::SparseMatrix<double>& A) {
 
 namespace {
 
-// 9 槽位的 (di,dj) 邻居偏移，与 potential_solver.h 的槽位定义一一对应。
+// (di, dj) neighbor offsets for the 9 slots, matching the slot definitions in potential_solver.h.
 constexpr int kSlotDi[9] = {+1, +1, 0, -1, -1, -1, 0, +1, 0};
 constexpr int kSlotDj[9] = {0, +1, +1, +1, 0, -1, -1, -1, 0};
 
 using Triplet = Eigen::Triplet<double>;
 
-// 直接在 9 点模板 sys.cofum 上计算 y = A * x（极行 j=ny-1 为恒等式 y = x）。
+// Compute y = A * x directly on the 9-point stencil sys.cofum (pole row j=ny-1 is identity y = x).
 void ApplyStencilA(const PotentialSystem& sys, const double* __restrict__ x,
                    double* __restrict__ y) {
   const int nx = sys.nmlon;
@@ -89,9 +91,11 @@ double VecDot(const double* a, const double* b, std::size_t n) {
   return s;
 }
 
-// 右预处理 GMRES(max_iter)：使用上一/前几步缓存的精确 LU 分解作为预条件子 M^{-1}，
-// 以真实 9 点残差 ||b - A*x||_2 <= tol * ||b||_2 为硬判据；若 max_iter 步内未达标
-// 则返回 false 由调用方触发全新精确 LU 分解（保证任意剧烈磁暴/单测均精确到 tol）。
+// Right-preconditioned GMRES(max_iter): uses the exact LU factorization cached
+// from a recent step as preconditioner M^{-1}, with the true 9-point residual
+// ||b - A*x||_2 <= tol * ||b||_2 as a hard criterion; returns false if not
+// met within max_iter steps so the caller triggers a fresh exact LU factorization
+// (ensuring accuracy to tol for arbitrary severe storms or unit tests).
 template <typename ApplyMinvFn>
 bool RightPrecondGmres(const PotentialSystem& sys, ApplyMinvFn&& apply_minv,
                        std::vector<double>* x_inout, double tol,
@@ -194,8 +198,9 @@ bool RightPrecondGmres(const PotentialSystem& sys, ApplyMinvFn&& apply_minv,
       converged_m = j + 1;
       break;
     }
-    // 首步收敛比不够快（如初始瞬变、强磁暴跳变或单测换矩阵）时立刻回退重分解，
-    // 避免白耗后续预条件回代。
+    // Immediately fall back to re-factorization if the first-step convergence
+    // ratio is too slow (e.g., initial transient, severe storm jump, or matrix
+    // change in unit tests) to avoid wasting subsequent preconditioned solves.
     if ((j == 0 && std::abs(g[1]) > 0.1 * beta) ||
         (j == 1 && std::abs(g[2]) > 0.02 * beta)) {
       return false;
@@ -225,7 +230,7 @@ bool RightPrecondGmres(const PotentialSystem& sys, ApplyMinvFn&& apply_minv,
     for (std::size_t t = 0; t < n; ++t) x_try[t] += yk * zk[t];
   }
 
-  // 显式核验真实残差，杜绝任何数值漂移漏网。
+  // Explicitly verify the true residual so no numerical drift slips through.
   ApplyStencilA(sys, x_try.data(), w.data());
   double true_res2 = 0.0;
   for (std::size_t t = 0; t < n; ++t) {
@@ -256,10 +261,12 @@ std::expected<PotentialSolution, std::string> PotentialSolver::Solve(
   const int nrows = static_cast<int>(n2d);
   g_sparse_probe.Restart();
 
-  // 折叠经度置换：i -> p = 0, n-1, 1, n-2, ... 把周期经度环折成带宽 <= nmlon+2 的
-  // 严格带状矩阵，用 MKL dgbtrf/dgbtrs 直接 LU；相邻时间步间矩阵仅微变，
-  // 复用上一次分解的 LU 作为右预处理 GMRES(4) 预条件子，真实残差 <= 1e-12 时免除重分解，
-  // 否则自动回退全新精确 LU 分解。nmlon < 3 退化情形走 Eigen::SparseLU。
+  // Folded-longitude permutation: i -> p = 0, n-1, 1, n-2, ... folds the
+  // periodic longitude ring into a strictly banded matrix with bandwidth <= nmlon+2
+  // for direct LU via MKL dgbtrf/dgbtrs. Since the matrix changes only slightly
+  // between adjacent steps, reuse the previous LU as a right-preconditioned
+  // GMRES(4) preconditioner, skipping re-factorization when true residual <= 1e-12
+  // and falling back to fresh exact LU otherwise. Degenerate nmlon < 3 uses Eigen::SparseLU.
   if (nmlon >= 3) {
     const int kl = nmlon + 2;
     const int ku = nmlon + 2;
@@ -394,7 +401,7 @@ std::expected<PotentialSolution, std::string> PotentialSolver::Solve(
   for (int j = 0; j < nmlat0; ++j) {
     for (int i = 0; i < nmlon; ++i) {
       const int row = j * nmlon + i;
-      if (j == nmlat0 - 1) {  // 北极 Dirichlet：φ = pole_phi
+      if (j == nmlat0 - 1) {  // North pole Dirichlet: φ = pole_phi
         trips.emplace_back(row, row, 1.0);
         b(row) = sys.pole_phi[i];
         continue;
@@ -404,7 +411,7 @@ std::expected<PotentialSolution, std::string> PotentialSolver::Solve(
         const double coef = sys.Cof(i, j, slot);
         if (coef == 0.0) continue;
         const int jj = j + kSlotDj[slot];
-        if (jj < 0 || jj >= nmlat0) continue;  // 纬度越界不计（赤道 j-1 折叠）
+        if (jj < 0 || jj >= nmlat0) continue;  // Out-of-bounds latitude ignored (equator j-1 folded)
         const int ii = ((i + kSlotDi[slot]) % nmlon + nmlon) % nmlon;
         trips.emplace_back(row, jj * nmlon + ii, coef);
       }
@@ -415,9 +422,12 @@ std::expected<PotentialSolution, std::string> PotentialSolver::Solve(
   A.setFromTriplets(trips.begin(), trips.end());
   g_sparse_probe.Mark(0);
 
-  // 符号分解只跟着非零结构走，而结构每步都一样（同一张磁网格的五点模板），所以按结构
-  // 指纹缓存：省掉 0.0040 秒/步的 analyzePattern。数值分解（0.0111 秒/步）跟着场值走，
-  // 缓存不了。缓存的与每步重分析的**逐位相同**（analyzePattern 只由模式决定）。
+  // Symbolic factorization depends only on the nonzero structure, which is
+  // identical every step (5-point/9-point stencil on the same magnetic grid),
+  // so cache it by pattern key: saves 0.0040 s/step of analyzePattern. Numeric
+  // factorization (0.0111 s/step) depends on field values and cannot be cached.
+  // Cached result is bitwise identical to re-analyzing every step (analyzePattern
+  // depends only on pattern).
   static Eigen::SparseLU<Eigen::SparseMatrix<double>> lu;
   static std::uint64_t pattern_key = 0;
   const std::uint64_t key = PatternKey(A);
@@ -442,7 +452,7 @@ std::expected<PotentialSolution, std::string> PotentialSolver::Solve(
   sol.phi.assign(n2d, 0.0);
   for (int k = 0; k < nrows; ++k) sol.phi[k] = x(k);
 
-  // 全纬对称镜像（nmlat = 2*nmlat0-1；赤道 0-based 行 = nmlat0-1）。
+  // Symmetric mirror across all latitudes (nmlat = 2*nmlat0-1; 0-based equator row = nmlat0-1).
   const int nmlat = 2 * nmlat0 - 1;
   const int eq = nmlat0 - 1;
   sol.phi_full.assign(static_cast<std::size_t>(nmlon) * nmlat, 0.0);
@@ -511,7 +521,7 @@ std::expected<PotentialSolution, std::string> PotentialSolver::SolveParallel(
   g_sparse_probe.Restart();
 
   const int half = P / 2;
-  const int mid = half - 1;  // 中心隔板号：左半 0..mid-1，右半 mid+1..P-2
+  const int mid = half - 1;  // Center separator index: left half 0..mid-1, right half mid+1..P-2
   static MPI_Comm sub_comm = MPI_COMM_NULL;
   static MPI_Comm half_comm = MPI_COMM_NULL;
   static int cached_size = -1;
@@ -579,7 +589,7 @@ std::expected<PotentialSolution, std::string> PotentialSolver::SolveParallel(
     const bool is_left_root = (d == 0);
     const bool is_right_root = (d == half);
     const int n_side =
-        half - 1;  // 左半 0..mid-1 与右半 mid+1..nsep-1 各有 half-1 块
+        half - 1;  // Left half 0..mid-1 and right half mid+1..nsep-1 each have half-1 blocks
 
     static thread_local std::vector<double> ab_d, B_d, top_row, bot_row, pkt;
     static thread_local std::vector<lapack_int> ipiv_d;
@@ -596,9 +606,9 @@ std::expected<PotentialSolution, std::string> PotentialSolver::SolveParallel(
       gdispls[r] = dom_start[r] * nx;
     }
 
-    // ---- 复用上一次精确 16 路 Schur 分解作为右预处理 GMRES(4) 预条件子 ----
-    // 每次 M^{-1}*r 仅需 1 列局部 dgbtrs + 1.3 KB 隔板向量归约 + 向量 dgetrs/dgemv，
-    // 无矩阵装配/无 dgbtrf/无 160 列回代/无 80x80 dgemm，真实残差 <= 1e-12 才放行。
+    // ---- Reuse previous exact 16-way Schur factorization as right-preconditioned GMRES(4) preconditioner ----
+    // Each M^{-1}*r only needs 1-column local dgbtrs + 1.3 KB separator vector reduction + vector dgetrs/dgemv,
+    // with no matrix assembly, no dgbtrf, no 160-column back-solve, and no 80x80 dgemm; accepted only if true residual <= 1e-12.
     bool solved_cached = false;
     if (sc_valid && sc_nx == nx && sc_ny == ny && sc_P == P &&
         sc_mpi_size == mpi_size) {

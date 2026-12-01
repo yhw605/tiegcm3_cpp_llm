@@ -20,8 +20,8 @@ void Divergence(const DerivedConstants& constants, const State& state,
   const int nlev = lev1 - lev0 + 1;
   int lon_begin = lon0;
   int lon_end = lon1;
-  // divrg.F:41-49：全局东西端的周期列不用 un/vc 在 -1、0、nlonp4+1、nlonp4+2
-  // 上的值，整列直接清零。
+  // divrg.F:41-49: periodic columns at the global east/west ends do not use
+  // un/vc values at -1, 0, nlonp4+1, nlonp4+2; zero out those columns directly.
   if (lon0 == 1) {
     lon_begin = 3;
     for (int i = 1; i <= 2; ++i) {

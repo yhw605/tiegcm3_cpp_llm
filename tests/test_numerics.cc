@@ -24,7 +24,7 @@ int Index(int k, int i, int lev0, int nlev, int lon0) {
   return (k - lev0) + nlev * (i - lon0);
 }
 
-// 三对角残差 |A·x - f| 的最大相对值，边界外用 x=0。
+// Maximum relative tridiagonal residual |A*x - f|; uses x=0 outside boundaries.
 double RelativeResidual(const std::vector<double>& a,
                         const std::vector<double>& b,
                         const std::vector<double>& c,
@@ -63,22 +63,24 @@ double MaxEigenDifference(const Eigen::Matrix<double, 3, 3>& a) {
   return (analytic - library).cwiseAbs().maxCoeff();
 }
 
-// ---- vquart 的预言工具 -----------------------------------------------------
+// ---- Oracles for vquart -----------------------------------------------------
 //
-// vquart 的约定是 a4*x^4 + 4*a3*x^3 + 6*a2*x^2 + 4*a1*x + a0 = 0。三条互相独立
-// 的路径：①由已知的根做逐项多项式乘法得到系数；②Horner 在标准系数上求残差；
-// ③Eigen 的伴随矩阵特征值（另一个完全独立的求根法）。①给值、②③给校验。
+// vquart convention: a4*x^4 + 4*a3*x^3 + 6*a2*x^2 + 4*a1*x + a0 = 0. Three
+// independent paths: (1) build coefficients from known roots via term-by-term
+// polynomial multiplication; (2) evaluate Horner residual on standard
+// coefficients; (3) Eigen companion-matrix eigenvalues (an independent
+// root-finder). (1) supplies values; (2) and (3) cross-check.
 struct Quartic {
   double a0, a1, a2, a3, a4;
 };
 
 Quartic QuarticFromRoots(double leading, std::initializer_list<double> roots) {
-  std::vector<double> poly = {leading};  // 降幂 {c4,c3,c2,c1,c0}
+  std::vector<double> poly = {leading};  // Descending powers {c4,c3,c2,c1,c0}
   for (const double r : roots) {
     std::vector<double> next(poly.size() + 1, 0.0);
     for (std::size_t d = 0; d < poly.size(); ++d) {
-      next[d] += poly[d];          // 乘 x
-      next[d + 1] -= r * poly[d];  // 乘 -r
+      next[d] += poly[d];          // multiply by x
+      next[d + 1] -= r * poly[d];  // multiply by -r
     }
     poly = next;
   }
@@ -90,7 +92,8 @@ double EvaluateQuartic(const Quartic& q, double x) {
          q.a0;
 }
 
-// 残差的分母：|p| 各项在该点的绝对值之和（相消时它比 |p| 大，正是我们要的）。
+// Residual denominator: sum of absolute values of terms in |p| at x (larger
+// than |p| under cancellation, which is what we want).
 double QuarticScale(const Quartic& q, double x) {
   const double ax = std::abs(x);
   return std::abs(q.a4) * ax * ax * ax * ax +
@@ -98,7 +101,8 @@ double QuarticScale(const Quartic& q, double x) {
          4.0 * std::abs(q.a1) * ax + std::abs(q.a0);
 }
 
-// 伴随矩阵的特征值 = 根。取虚部近零里唯一的正实根。
+// Eigenvalues of the companion matrix = roots. Pick the unique positive real root
+// among those with near-zero imaginary part.
 double PositiveRootByCompanion(const Quartic& q) {
   const double c3 = 4.0 * q.a3 / q.a4;
   const double c2 = 6.0 * q.a2 / q.a4;
@@ -127,7 +131,7 @@ double PositiveRootByCompanion(const Quartic& q) {
 
 }  // namespace
 
-// 手算的 4x4 三对角系统，解应为 1..4。
+// Hand-solved 4x4 tridiagonal system; solution should be 1..4.
 TEST(Tridiagonal, SolvesHandMadeSystem) {
   constexpr int kLev0 = 1;
   constexpr int kLev1 = 4;
@@ -155,7 +159,8 @@ TEST(Tridiagonal, SolvesHandMadeSystem) {
   }
 }
 
-// 制造解（MMS）：57x148 系统应恢复到 1e-12，且经度虚点不被改写。
+// Method of manufactured solutions (MMS): 57x148 system must recover to 1e-12,
+// and longitude ghost points must remain untouched.
 TEST(Tridiagonal, ManufacturedSolutionResidualAndGhostUntouched) {
   constexpr int kLev0 = 1;
   constexpr int kLev1 = 57;
@@ -205,7 +210,8 @@ TEST(Tridiagonal, ManufacturedSolutionResidualAndGhostUntouched) {
     for (int k = kLev0; k <= kLev1; ++k) {
       const int at = Index(k, i, kLev0, kNlev, kLon0);
       if (!interior) {
-        // 虚经度列不在求解范围内，必须保持未初始化哨兵值。
+        // Ghost longitude columns are outside the solve range and must keep
+        // their uninitialized sentinel value.
         EXPECT_EQ(x[static_cast<std::size_t>(at)], -999.0)
             << "经度虚点上的解被改写 @i=" << i << " k=" << k;
         continue;
@@ -284,10 +290,12 @@ TEST(BlockTridiagonal, RecoversAKnownTwoLevelSystem) {
   EXPECT_NEAR(single_x.v[1], 19.0 / 15.0, 1e-12);
 }
 
-// ---- vquart（elden.F:246-330）-----------------------------------------------
+// ---- vquart (elden.F:246-330) -----------------------------------------------
 //
-// 一个 case 一次判定：由根构造系数，跑内核，再用三条独立路径制衡——已知的正根
-// （构造时就有）、Horner 残差、以及 Eigen 伴随矩阵特征值（另一个求根法）。
+// One test per case: construct coefficients from roots, run kernel, and
+// cross-check with three independent paths—known positive root (by
+// construction), Horner residual, and Eigen companion-matrix eigenvalues (an
+// independent root-finder).
 void ExpectPositiveRootRecovered(double leading,
                                  std::initializer_list<double> roots,
                                  double want) {
@@ -306,21 +314,23 @@ TEST(Quartic, WellSeparatedSinglePositiveRoot) {
   ExpectPositiveRootRecovered(1.0, {3.0, -1.0, -2.0, -4.0}, 3.0);
   ExpectPositiveRootRecovered(2.0, {0.5, -2.0, -3.0, -5.0}, 0.5);
   ExpectPositiveRootRecovered(1.0e3, {250.0, -1.0, -3.0, -7.0}, 250.0);
-  // 电子密度的量级：根 1e8、其余是化学损失项对应的负根。
+  // Electron-density scale: root 1e8, negative roots from chemical loss terms.
   ExpectPositiveRootRecovered(1.0, {1.0e8, -25.0, -30.0, -40.0}, 1.0e8);
   ExpectPositiveRootRecovered(1.0, {1.0e2, -1.0e2, -1.5e2, -5.0e1}, 1.0e2);
-  // 首项系数不为 1 时（elden 里 a4=ra1*ra2*ra3，是个小量）也要成立。
+  // Must also hold when leading coefficient != 1 (in elden, a4=ra1*ra2*ra3 is small).
   ExpectPositiveRootRecovered(3.7e-20, {1.0e6, -1.0e2, -2.0e2, -3.0e2}, 1.0e6);
 }
 
-// 二重正根：四个根仍全实、仍只有一个为正，是 vquart 假定边缘上的例子。
+// Double positive root: all four roots remain real with only one positive
+// value, testing the edge of vquart's assumption.
 TEST(Quartic, RepeatedPositiveRoot) {
   ExpectPositiveRootRecovered(1.0, {2.0, 2.0, -1.0, -3.0}, 2.0);
 }
 
-// 分支覆盖守卫：上面那批 case 必须真的同时走过复数立方根的两个分支——否则
-// 「值对得上」可能只是因为从没碰到负实底 / 负判别式那一路。ch/cg 的式子在这里
-// 重写一遍，只用于分类，不参与判定。
+// Branch coverage guard: the cases above must exercise both complex cube-root
+// branches—otherwise matching values could simply mean never hitting negative
+// real base / negative discriminant. ch/cg formulas are duplicated here solely
+// for classification, not verification.
 TEST(Quartic, CaseSetCoversBothResolventSigns) {
   const Quartic cases[] = {
       QuarticFromRoots(1.0, {3.0, -1.0, -2.0, -4.0}),
@@ -340,7 +350,8 @@ TEST(Quartic, CaseSetCoversBothResolventSigns) {
                        q.a2 * (q.a3 * q.a1 - q.a2 * q.a2)) /
                       4.0;
     if (cg * cg + 4.0 * ch * ch * ch < 0.0) ++negative;
-    // 判别式非负时 sqrt 是实数，底数 0.5*(cg+sqrt) 落在负实轴上就是另一支。
+    // When discriminant >= 0, sqrt is real; base 0.5*(cg+sqrt) on the negative
+    // real axis hits the other branch.
     if (cg * cg + 4.0 * ch * ch * ch >= 0.0 &&
         0.5 * (cg + std::sqrt(cg * cg + 4.0 * ch * ch * ch)) < 0.0) {
       ++negative_base;
@@ -350,31 +361,34 @@ TEST(Quartic, CaseSetCoversBothResolventSigns) {
   EXPECT_GT(negative_base, 0) << "没有一个 case 把立方根的底数送到负实轴";
 }
 
-// interp1d（interp.F90:58-92）。newton.F 的 xfac 与 comp_ar.F 的 ar_glbm 都靠它，
-// 而两处的表都只覆盖网格的一小段——所以「越界怎么办」才是这里真正要判的东西：
-// Fortran 的注释写着 linear extrapolation，做的却是**夹到第一/最后一段**再沿那段
-// 取直线（i0<=0→(1,2)，i1>=nxp+1→(nxp-1,nxp)）。换成最近邻、换成二次外插、或者
-// 干脆不夹，都会在两端给出不同的数，而中间的节点值一处都不会变。
+// interp1d (interp.F90:58-92). Both xfac in newton.F and ar_glbm in comp_ar.F
+// rely on it, and both tables cover only a small slice of the grid—so "what
+// happens out of bounds" is what actually needs testing here: Fortran's comment
+// says "linear extrapolation", yet it **clamps to the first/last segment** and
+// evaluates along that line (i0<=0 -> (1,2), i1>=nxp+1 -> (nxp-1,nxp)).
+// Switching to nearest-neighbor, quadratic extrapolation, or no clamping would
+// alter the endpoints while leaving all interior nodes unchanged.
 TEST(Interp1d, LinearInsideClampedOutside) {
   const std::vector<double> xp{0.0, 1.0, 2.0};
   const std::vector<double> fp{1.0, 2.0, 4.0};
   const std::vector<double> x{-1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0};
   const std::vector<double> out = tiegcm::Interp1d(x, xp, fp);
   ASSERT_EQ(out.size(), x.size());
-  // 节点上取自己的值（第一格与最后一格分别要走进 find() 的两个越界分支）。
+  // Exact values at nodes (first and last cells exercise both out-of-bounds branches in find()).
   EXPECT_NEAR(out[1], 1.0, 1.0e-12);
   EXPECT_NEAR(out[3], 2.0, 1.0e-12);
   EXPECT_NEAR(out[5], 4.0, 1.0e-12) << "顶层节点被夹错了段";
-  // 段内是线性：中点 1.5 与 3.0。
+  // Linear inside segments: midpoints 1.5 and 3.0.
   EXPECT_NEAR(out[2], 1.5, 1.0e-12);
   EXPECT_NEAR(out[4], 3.0, 1.0e-12);
-  // 下方沿第一段外插（斜率 1）→ 0；上方沿最后一段外插（斜率 2）→ 6。
+  // Below: extrapolate along first segment (slope 1) -> 0; above: along last segment (slope 2) -> 6.
   EXPECT_NEAR(out[0], 0.0, 1.0e-12) << "下方不是第一段的直线";
   EXPECT_NEAR(out[6], 6.0, 1.0e-12) << "上方不是最后一段的直线";
 }
 
-// interp2d（interp.F90:40-56）：先对每一条源经度做纬度插值，再对每一条目标纬度做
-// 经度插值。越界仍走 interp1d 的夹段，不是最近邻。
+// interp2d (interp.F90:40-56): interpolate along latitude for each source
+// longitude first, then along longitude for each target latitude. Out-of-bounds
+// follows interp1d segment clamping, not nearest-neighbor.
 TEST(Interp2d, SeparableLinearAndClamped) {
   const std::vector<double> xp{0.0, 10.0, 20.0};
   const std::vector<double> yp{0.0, 10.0};
@@ -390,9 +404,9 @@ TEST(Interp2d, SeparableLinearAndClamped) {
   ASSERT_EQ(out.size(), x.size() * y.size());
   EXPECT_NEAR(out[0 + 0], 5.0 + 10.0, 1.0e-12);
   EXPECT_NEAR(out[1 + 0], 10.0 + 10.0, 1.0e-12);
-  // 经度落到第一段之外，沿斜率 1 外插；纬度 5 仍在段内。
+  // Longitude falls outside first segment: extrapolate with slope 1; latitude 5 is in bounds.
   EXPECT_NEAR(out[2 + 0], -10.0 + 10.0, 1.0e-12);
-  // 纬度 20 超出 [0,10]，沿最后一段（斜率 2）外插到 40，再加经度。
+  // Latitude 20 exceeds [0,10]: extrapolate along last segment (slope 2) to 40, then add longitude.
   EXPECT_NEAR(out[0 + x.size()], 5.0 + 40.0, 1.0e-12);
   EXPECT_NEAR(out[1 + x.size()], 10.0 + 40.0, 1.0e-12);
 }

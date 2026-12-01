@@ -3,7 +3,7 @@
 namespace tiegcm {
 namespace {
 
-// interp.F90:94-126 的 find：返回满足 xp(i)<=value<xp(i+1) 的 i，越界给 0 或 nxp。
+// find from interp.F90:94-126: returns i with xp(i) <= value < xp(i+1), or 0 / nxp if out of bounds.
 int FindBracket(const std::vector<double>& x, double value) {
   const int n = static_cast<int>(x.size());
   if (value < x[0]) {

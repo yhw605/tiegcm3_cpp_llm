@@ -13,11 +13,11 @@ struct ApexCppBackend::State {
   ApexTables tables;
   ApexDipoleGeometry dipole;
   double vp = 0.0;
-  DipolePole pole;  // Setup 日期算好的偶极（Pole/Sunloc 复用，与 Fortran
-                    // 后端「注入后 cofrm 不看日期」一致）
+  DipolePole pole;  // Dipole computed for the Setup date (reused by Pole/Sunloc, matching
+                    // the Fortran backend's "cofrm ignores date after injection" behavior).
   bool setup_done = false;
 
-  // Fortran 后端的懒加载逻辑：显式表 > pin 默认。失败时给调用方记 note。
+  // Lazy-loading logic matching Fortran backend: explicit table > repo-pinned default. Sets note on failure.
   std::expected<const IgrfTable*, std::string> Table() {
     if (!igrf) {
       auto pinned = IgrfTable::Load(DefaultIgrfCoeffsPath());
@@ -98,7 +98,7 @@ ApexPoint ApexCppBackend::Mall(double glat_deg, double glon_deg, double alt_km,
   auto result = ApexMall(state_->tables, state_->dipole, state_->vp, glat_deg,
                          glon_deg, alt_km, hr_km);
   if (!result) {
-    // 生产走不到（gradlpv 的 clm>1 即 STOP）：填 xmiss + ier=-1 硬错。
+    // Unreachable in production (clm>1 in gradlpv calls STOP): fill xmiss + hard error ier=-1.
     ApexPoint p;
     p.bmag = kApexMissing;
     p.b = {kApexMissing, kApexMissing, kApexMissing};
@@ -132,8 +132,8 @@ GeoPoint ApexCppBackend::Q2g(double qdlat_deg, double qdlon_deg,
 }
 
 DipolePole ApexCppBackend::Pole(double date) {
-  // 与 Fortran 后端一致：Setup 之后复用注入系数（cofrm 不看日期）；
-  // Setup 前才按请求日期现算。
+  // Consistent with Fortran backend: after Setup, reuse injected coefficients (cofrm ignores date);
+  // only recompute for the requested date before Setup.
   if (state_->setup_done && !state_->use_apex_builtin) return state_->pole;
   if (state_->use_apex_builtin) return DipolePole{};
   auto table = state_->Table();
@@ -153,12 +153,13 @@ SunLocation ApexCppBackend::Sunloc(int year, int day, double secs) {
   if (!sub) return sun;
   sun.subsol_lat_deg = sub->lat_deg;
   sun.subsol_lon_deg = sub->lon_deg;
-  // Fortran 对拍（magfield.F:sunloc_apex）：太阳偶极经度每次按世界时公式
-  // date = year + day/365 + ih/24/365 + im/1440/365 + se/86400/365 现算偶极，
-  // 不复用 apxparm（/366）的几何缓存。Setup 缓存只管几何（Pole），不管太阳
-  // 经度；复用它会差 2.5e-05°（2026-10-28 实测），经 AMIE 的 MLT 旋转放大到
-  // TIEPOT 7e-4（相对 1.5e-7）， dynamo/aurora 的 sunlon 同理。
-  // 内置表与文件表同日期逐位一致（test_apex 临时验证），现算即逐位对齐。
+  // Fortran reference (magfield.F:sunloc_apex): solar dipole longitude recomputes the
+  // dipole on the fly from UT via date = year + day/365 + ih/24/365 + im/1440/365 + se/86400/365,
+  // instead of reusing apxparm's (/366) geometry cache. Setup cache governs geometry (Pole)
+  // only, not solar longitude; reusing it differs by 2.5e-05 deg (measured 2026-10-28), which
+  // amplifies via AMIE MLT rotation to 7e-4 in TIEPOT (rel 1.5e-7), and similarly for dynamo/aurora sunlon.
+  // Built-in and file tables are bit-identical for the same date (verified temporarily in test_apex),
+  // so recomputing on the fly aligns bit-for-bit.
   if (state_->use_apex_builtin) {
     return sun;
   }

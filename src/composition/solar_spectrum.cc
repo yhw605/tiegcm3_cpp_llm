@@ -50,7 +50,7 @@ SolarSpectrum MakeSolarSpectrum(double f107, double f107a, double sfeps) {
   return out;
 }
 
-// qrj.F init_sflux 的 SEE 分支：1..15 进 fsrc，其余进 feuv，都不乘 sfeps。
+// SEE branch of qrj.F init_sflux: bins 1..15 go into fsrc, the rest into feuv, none scaled by sfeps.
 SolarSpectrum MakeSolarSpectrum(
     const std::array<double, SolarSpectrum::kBins>& soldata) {
   SolarSpectrum out;

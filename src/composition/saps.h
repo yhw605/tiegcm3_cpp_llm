@@ -8,15 +8,15 @@
 
 namespace tiegcm {
 
-// subaur.F90 的一次插值。三个分量都是 m/s。
+// Single-point interpolation from subaur.F90. All three components are in m/s.
 struct SapsDrift {
   double north = 0;
   double east = 0;
   double vertical = 0;
 };
 
-// subaur_data.nc。Drift 按 Numerical Recipes 的 spline/splint，
-// 对 Kp、赤道侧距离、磁地方时各做一次三次样条，次序与 subaur_drift 相同。
+// subaur_data.nc. Drift performs 1D cubic splines (Numerical Recipes spline/splint)
+// along Kp, equatorward distance, and magnetic local time in the same order as subaur_drift.
 class SapsTable {
  public:
   [[nodiscard]] static std::expected<SapsTable, std::string> Load(
@@ -31,11 +31,11 @@ class SapsTable {
   int nmlt_ = 0;
   int nalat_ = 0;
   int nkp_ = 0;
-  // 下标从 1 计，0 不用。与 Fortran 数组一致。
+  // 1-based indexing (index 0 unused), matching Fortran arrays.
   std::vector<double> mlt_;
   std::vector<double> alat_;
   std::vector<double> kp_;
-  // vn(mlt, alat, kp)，C 序与文件 (kp, alat, mlt) 的最快维是 mlt。
+  // vn(mlt, alat, kp); in C order with file dims (kp, alat, mlt), mlt is fastest.
   std::vector<double> vn_;
   std::vector<double> ve_;
   std::vector<double> vv_;

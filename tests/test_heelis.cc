@@ -1,4 +1,4 @@
-// HEELIS 电位内核：闭式参数、By 非对称与限幅、对称性与双胞结构。
+// HEELIS potential kernel: closed-form parameters, By asymmetry and clamping, symmetry, and two-cell structure.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -15,9 +15,10 @@ namespace {
 using tiegcm::testing::kDtr;
 using tiegcm::testing::kPi;
 
-// 合成磁网格：经度与 cons.F 的 ylonm 相同（均匀 -π..π），纬度用均匀替身。
-// 真实 ylatm 在磁纬上非均匀（等距于辅助角再映射），但那属于接 apex/consdyn 的
-// 检查点；flwv32 与网格如何生成无关，这里只需一个南北对称的网格来检验内核。
+// Synthetic magnetic grid: longitude matches ylonm from cons.F (uniform -pi..pi),
+// latitude uses a uniform stand-in. Real ylatm is non-uniform in magnetic latitude
+// (equidistant in auxiliary angle then mapped), which belongs to apex/consdyn integration;
+// flwv32 is independent of grid generation and only needs a N-S symmetric grid here.
 struct MagGrid {
   int nmlat = 0;
   int nmlon = 0;
@@ -51,7 +52,7 @@ MagGrid MakeGrid(int nres) {
 
 }  // namespace
 
-// aurora_cons 里 heelis 参数的闭式值，一天算例 ctpoten=30、by=0。
+// Closed-form heelis parameters in aurora_cons for the one-day run: ctpoten=30, by=0.
 TEST(HeelisParams, ClosedFormValuesAtByZero) {
   const tiegcm::HeelisParams p =
       tiegcm::AuroraConsHeelis(30.0, 0.0, /*heelis=*/true);
@@ -68,7 +69,7 @@ TEST(HeelisParams, ClosedFormValuesAtByZero) {
   EXPECT_NEAR(p.dskofc[0], -0.08 * kDtr, 1.0e-12);
   EXPECT_NEAR(p.rr1[0], -2.6, 1.0e-15);
 
-  // by=0 时两半球参数应逐项相同。
+  // At by=0, parameters for both hemispheres should match term-by-term.
   EXPECT_NEAR(p.dskofc[1], p.dskofc[0], 1.0e-15);
   EXPECT_NEAR(p.phid[1], p.phid[0], 1.0e-15);
   EXPECT_NEAR(p.phin[1], p.phin[0], 1.0e-15) << "by=0 时南北半球参数应对称";
@@ -84,7 +85,7 @@ TEST(HeelisParams, ByAsymmetryAndHeelisClamp) {
   EXPECT_NEAR(p5.pcen[1], (-0.168 - 0.135) * 30000.0, 1.0e-9)
       << "by=5 时 pcen 南北应不同";
 
-  // by=10 超过上限 7：HEELIS 应限幅，非 HEELIS 不应。
+  // by=10 exceeds upper bound 7: HEELIS clamps it, non-HEELIS does not.
   const tiegcm::HeelisParams clamped =
       tiegcm::AuroraConsHeelis(30.0, 10.0, /*heelis=*/true);
   const tiegcm::HeelisParams raw =
@@ -94,7 +95,7 @@ TEST(HeelisParams, ByAsymmetryAndHeelisClamp) {
   EXPECT_NEAR(raw.dskofc[0], (-0.08 + 0.15 * 10.0) * kDtr, 1.0e-12)
       << "非 HEELIS 不应限幅 by";
 
-  // by=-12 低于下限 -11。
+  // by=-12 is below lower bound -11.
   const tiegcm::HeelisParams low =
       tiegcm::AuroraConsHeelis(30.0, -12.0, /*heelis=*/true);
   EXPECT_NEAR(low.dskofc[0], (-0.08 + 0.15 * (-11.0)) * kDtr, 1.0e-12)
@@ -128,7 +129,7 @@ TEST_F(HeelisPotentialTest, ValuesAreFiniteWithKilovoltRange) {
     vmin = std::min(vmin, v);
     vmax = std::max(vmax, v);
   }
-  // ctpoten=30 kV 时峰谷差应在 kV 量级。
+  // For ctpoten=30 kV, peak-to-trough difference should be on the kV scale.
   EXPECT_GT(vmax - vmin, 5000.0);
   EXPECT_LT(vmax - vmin, 1.0e5) << "phihm 峰谷差 " << vmax - vmin << " V";
 }
@@ -151,13 +152,14 @@ TEST_F(HeelisPotentialTest, PeriodicLongitudeColumnRepeats) {
   }
 }
 
-// by=0 时南北半球等 |mlat| 对称：行 j 与行 nmlat-1-j 相同。
-// 跳过两类奇异行：
-//  1) 两个磁极：coslat=0，auroral 经度 atan2(~0,·) 无定义，±1e-16 的符号
-//     噪声会让相位翻转 2π；Fortran 有同样的奇异性。
-//  2) 恰好落在 |mlat|=π/6 截断边界上的行：合成均匀网格会精确命中 30°，
-//     而 -π/6 与 +π/6 不是彼此的精确浮点负数，`>π/6` 的比较在两侧一边
-//     触发一边不触发。真实磁网格非均匀，不会命中这个刀口。
+// At by=0, N/S hemispheres are symmetric at equal |mlat|: row j matches row nmlat-1-j.
+// Skip two singular row types:
+//  1) Both magnetic poles: coslat=0, auroral longitude atan2(~0, .) is undefined, and
+//     +/-1e-16 sign noise flips phase by 2*pi; Fortran has the same singularity.
+//  2) Rows landing exactly on the |mlat|=pi/6 cutoff: a uniform synthetic grid hits 30 deg
+//     exactly, whereas -pi/6 and +pi/6 are not exact floating-point negatives of each other,
+//     so `> pi/6` triggers on one side and not the other. Real magnetic grids are non-uniform
+//     and never hit this knife-edge.
 TEST_F(HeelisPotentialTest, NorthSouthSymmetricAtByZero) {
   double sym_diff = 0.0;
   int sym_j = -1;
@@ -187,7 +189,7 @@ TEST_F(HeelisPotentialTest, SunLongitudeShiftByTwoPiIsInvisible) {
 }
 
 TEST_F(HeelisPotentialTest, HighLatitudeRowVariesWithLongitude) {
-  const int jrow = 90;  // ylatm ≈ 78.7°N，落在极盖/对流反转边界附近
+  const int jrow = 90;  // ylatm ~= 78.7 deg N, near the polar cap / convection reversal boundary
   double rmin = std::numeric_limits<double>::infinity();
   double rmax = -std::numeric_limits<double>::infinity();
   for (int i = 0; i < grid_.nmlon; ++i) {

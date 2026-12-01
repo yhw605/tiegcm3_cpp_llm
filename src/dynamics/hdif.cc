@@ -5,8 +5,9 @@
 
 namespace tiegcm {
 
-// hdif1（hdif.F:22-115）：由 un_nm/vn_nm 求 fkmh，由 mbar/tn_nm 求 fnrh。
-// Fortran 在这里之后交换 fkmh 的晕区，由调用方负责。
+// hdif1 (hdif.F:22-115): compute fkmh from un_nm/vn_nm and fnrh from
+// mbar/tn_nm. Fortran exchanges fkmh halos immediately afterward; the caller is
+// responsible for that here.
 void DiffusionCoefficients(const DerivedConstants& constants,
                            const State& state, int time_level, int lev0,
                            int lev1, int lon0, int lon1, int lat0, int lat1,
@@ -122,8 +123,9 @@ void Hdif3Col(int nlev_m1, double con1, double con2, double w_n, double w_s,
 
 }  // namespace
 
-// hdif2（hdif.F:118-292）：由已交换过晕区的 fkmh/fnrh 与风、温度、成分的
-// 晕区值求六个扩散系数 kld*。Fortran 随后调 hdif_bndlatlons 交换它们。
+// hdif2 (hdif.F:118-292): compute the six diffusion coefficients kld* from
+// halo-exchanged fkmh/fnrh and halo values of winds, temperature, and
+// composition. Fortran follows with hdif_bndlatlons to exchange them.
 void DiffusionTerms(const DerivedConstants& constants, const State& state,
                     int time_level, int lev0, int lev1, int lon0, int lon1,
                     int lat0, int lat1, ThermalWorkspace* work) {
@@ -181,7 +183,7 @@ void DiffusionTerms(const DerivedConstants& constants, const State& state,
   }
 }
 
-// hdif3（hdif.F:332-）：由已交换过晕区的 kld* 与 fnrh、cp 求通量 hd*。
+// hdif3 (hdif.F:332-): compute diffusion fluxes hd* from halo-exchanged kld*, fnrh, and cp.
 void DiffusionFluxes(const DerivedConstants& constants, int lev0, int lev1,
                      int lon0, int lon1, int lat0, int lat1,
                      ThermalWorkspace* work) {

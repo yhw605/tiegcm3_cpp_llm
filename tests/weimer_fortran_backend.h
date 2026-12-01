@@ -5,7 +5,7 @@
 
 namespace tiegcm {
 
-// 测试专用 Fortran 后端（见 .cc 说明）。生产代码不得引用。
+// Test-only Fortran backend (see .cc for details). Production code must not reference this.
 class WeimerFortranBackend {
  public:
   explicit WeimerFortranBackend(const WeimerCoeffs& coeffs);

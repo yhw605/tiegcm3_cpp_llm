@@ -5,36 +5,37 @@
 
 namespace tiegcm {
 
-// lamdas.F 的纯内核输入（单一纬度带）。二维量按 (k,i) 扁平存储，
-// k=0..nlev-1（full levels），i=0..nlon-1，索引 k*nlon+i；其中电导率、
-// 碰撞频率、加热只在半层 k=0..nlev-2 有意义。磁量按列 i 存储。
+// Pure-kernel inputs for lamdas.F (single latitude band). 2D quantities are stored
+// flat in (k,i) order with k=0..nlev-1 (full levels), i=0..nlon-1, index k*nlon+i;
+// conductivities, collision frequencies, and heating are only meaningful on half
+// levels k=0..nlev-2. Magnetic quantities are stored per column i.
 struct ConductivityInput {
   int nlev = 0;  // full levels = lev1-lev0+1
   int nlon = 0;
-  // 中性与温度、成分（质量混合比）、数密度（1/cm3）
+  // Neutral/ion/electron temperatures, composition (mass mixing ratios), number densities (1/cm3)
   std::vector<double> tn, xnmbar, o2, o1, he, n2, ti, te;
   std::vector<double> o2p, op, nplus, n2p, nop;
-  std::vector<double> Etot;  // 总电场（与 ionvel 输出一致）
-  // 磁量（每列），来自 MagFieldDerived
+  std::vector<double> Etot;  // Total electric field (matches ionvel output)
+  // Magnetic quantities (per column), from MagFieldDerived
   std::vector<double> bmod2, dipmag, csdec, sndec, sn2dec, rlatm;
-  double colfac = 1.5;  // O+~O 共振碰撞因子（input 默认 1.5）
-  double dipmin = 0.0;  // 最小磁倾角阈值 = sin(2*dlat*dtr)
+  double colfac = 1.5;  // O+-O resonant collision factor (input default 1.5)
+  double dipmin = 0.0;  // Minimum magnetic dip threshold = sin(2*dlat*dtr)
 };
 
 struct ConductivityResult {
   int nlev = 0, nlon = 0;
-  std::vector<double> lxx, lyy, lxy, lyx;  // 地理方向离子拖曳 [1/s]（full levels）
-  std::vector<double> lamda1;              // 磁东向离子拖曳 [1/s]（full levels）
-  std::vector<double> lamda2;              // 磁 Hall 拖曳 [1/s]（full levels）
-  std::vector<double> ped, hall;           // Pedersen/Hall 电导率 [S/m]（半层 k<nlev-1）
-  std::vector<double> Q1, Q2;              // 电子欧姆/电集流湍流加热（半层）
+  std::vector<double> lxx, lyy, lxy, lyx;  // Geographic ion drag [1/s] (full levels)
+  std::vector<double> lamda1;              // Magnetic eastward ion drag [1/s] (full levels)
+  std::vector<double> lamda2;              // Magnetic Hall drag [1/s] (full levels)
+  std::vector<double> ped, hall;           // Pedersen/Hall conductivities [S/m] (half levels k<nlev-1)
+  std::vector<double> Q1, Q2;              // Electron ohmic / electrojet turbulent heating (half levels)
 
   std::size_t Idx(int k, int i) const {
     return static_cast<std::size_t>(k) * nlon + i;
   }
 };
 
-// 计算离子拖曳系数、Pedersen/Hall 电导率与电集流加热（lamdas.F 忠实移植）。
+// Compute ion drag coefficients, Pedersen/Hall conductivities, and electrojet heating (faithful port of lamdas.F).
 [[nodiscard]] ConductivityResult LamdasColumn(const ConductivityInput& in);
 
 }  // namespace tiegcm

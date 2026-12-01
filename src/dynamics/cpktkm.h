@@ -7,7 +7,7 @@
 
 namespace tiegcm {
 
-// cpktkm.F：比热、分子热传导和分子粘性。
+// cpktkm.F: specific heat, molecular thermal conductivity, and molecular viscosity.
 void SpecificHeat(const DerivedConstants& constants, const State& state,
                   int time_level, int lev0, int lev1, int lon0, int lon1,
                   int lat, ThermalWorkspace* work);

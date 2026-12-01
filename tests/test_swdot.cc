@@ -1,18 +1,21 @@
-// divrg + swdot + filter_w 的检验（WP2c）。
+// Verification of divrg + swdot + filter_w (WP2c).
 //
-// 几条断言各管一件事，合起来覆盖 doc-20 §7 对 WP2 的要求：
-//   * Divergence 与 divrg.F 的自足参考拷贝逐位比对（含全局东西端周期列被清零、
-//     以及 divrg.F:53 那个「只写到 lev1-1」的层范围）。
-//   * 散度随层变化时 swdot 的自顶向下递推有闭式解，用它钉住 expzmid、dz、递推
-//     方向与 w(lev1) = w_divrg(lev1-1) 这个种子。
-//   * 零散度极限下 w 逐位为 0。
-//   * filter_w 末尾的 wlimit = 0.007 钳制，以及 filter_uv 没有它。
-//   * calc_wn 的关系 wn = 0.5*(omega_k + omega_{k+1})*scht_k。
+// Each assertion targets a distinct requirement, together covering doc-20 §7 for WP2:
+//   * Bit-exact comparison of Divergence against the self-contained reference copy
+//     of divrg.F (including zeroing periodic columns at global west/east ends,
+//     and the "write only up to lev1-1" level range in divrg.F:53).
+//   * Closed-form solution for swdot's top-down recursion when divergence varies
+//     with level, pinning expzmid, dz, recursion direction, and the seed
+//     w(lev1) = w_divrg(lev1-1).
+//   * Bitwise zero w in the zero-divergence limit.
+//   * wlimit = 0.007 clamping at the end of filter_w, absent in filter_uv.
+//   * calc_wn relation wn = 0.5*(omega_k + omega_{k+1})*scht_k.
 //
-// 整圈经度的环滤波在 dynamics 层是注入进来的（GlobalRingFilter），所以这里不碰
-// MPI：单进程时那个回调就是 RingFilterAllLatitudes 本身，与真实编排层给的数值
-// 等价。中纬度上 DerivedConstants::FilterChunks 返回 0，RingFilter 原样返回，
-// 于是递推那两条看到的是未经滤波的结果。
+// Full-longitude ring filtering is injected into the dynamics layer via
+// GlobalRingFilter, avoiding MPI here: in single-process runs that callback is
+// RingFilterAllLatitudes itself, numerically equivalent to the real orchestrator.
+// At mid-latitudes DerivedConstants::FilterChunks returns 0 and RingFilter is
+// the identity, so the recursion tests observe unfiltered results.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -43,11 +46,12 @@ extern "C" void divrg_ref(const double* un, const double* vc, double* w,
 namespace {
 
 constexpr double kPoison = -7.777e11;
-// swdot.F:147 的 wlimit。
+// wlimit from swdot.F:147.
 constexpr double kLimit = 0.007;
 
-// 钳制那条用例的初始场：三层分别是正超限、负超限、不超限（符号随 i+j 交替，
-// 免得整层同值时串层看不出来）。
+// Initial field for the clamping test: three levels with positive overshoot,
+// negative overshoot, and in-range values (sign alternates with i+j so level
+// cross-talk cannot hide behind uniform layers).
 double ClampSample(int k, int i, int j) {
   if (k == 1) {
     return 1.0;
@@ -58,8 +62,8 @@ double ClampSample(int k, int i, int j) {
   return 0.003 * ((i + j) % 2 == 0 ? 1.0 : -1.0);
 }
 
-// 与 test_ringfilter 同一档：5°×5° → nlat=36、nlon=72，cons.F:331-335 给
-// nlat_filter=5，所以 lat 6..31 上 RingFilter 是恒等。
+// Same resolution as test_ringfilter: 5 deg x 5 deg -> nlat=36, nlon=72;
+// cons.F:331-335 gives nlat_filter=5, so RingFilter is identity on lat 6..31.
 tiegcm::Grid CoarseGrid() {
   tiegcm::GridSpec spec;
   spec.dlat_deg = 5;
@@ -95,7 +99,7 @@ class SwdotTest : public ::testing::Test {
   [[nodiscard]] int LonMax() const { return grid_.Nlonp4(); }
   [[nodiscard]] int Lat1() const { return grid_.Nlat(); }
 
-  // 单进程下的整圈环滤波，与编排层注入的那个数值等价。
+  // Single-process full-ring filter, numerically identical to the one injected by the orchestrator.
   [[nodiscard]] tiegcm::GlobalRingFilter LocalFilter() const {
     return [this](tiegcm::Field<3>* f, int order, tiegcm::RingFilterKind kind) {
       tiegcm::RingFilterAllLatitudes(*constants_, grid_, f, 1, Lev1(), 1,
@@ -103,7 +107,7 @@ class SwdotTest : public ::testing::Test {
     };
   }
 
-  // un 要有 ±2 的经度晕区，vc 还要 ±2 的纬度晕区，两者都是 Field<4>。
+  // un requires +/-2 longitude halos; vc also requires +/-2 latitude halos; both are Field<4>.
   void FillWinds(const std::function<double(int, int, int)>& un,
                  const std::function<double(int, int, int)>& vc,
                  int time_level) {
@@ -129,9 +133,11 @@ class SwdotTest : public ::testing::Test {
   std::unique_ptr<tiegcm::State> state_;
 };
 
-// divrg 与参考实现逐位比对。风场取多个经向/纬向波数的叠加并随层变化，四阶差分
-// 的 ±1、±2 四个取值点因此各不相同。w 缓冲先灌毒值，连「只写到 lev1-1」这个
-// 范围一起验：k = lev1 两边都必须仍是毒值。
+// Bitwise comparison of divrg against reference implementation. Wind field uses
+// a superposition of zonal/meridional wavenumbers varying with level, ensuring
+// all four +/-1, +/-2 stencil points of the 4th-order difference are distinct.
+// Pre-fill w buffer with poison to verify the "write only up to lev1-1" range:
+// k = lev1 must remain poisoned on both sides.
 TEST_F(SwdotTest, DivergenceMatchesFortranReference) {
   const int lev0 = 1;
   const int lev1 = Lev1();
@@ -190,7 +196,7 @@ TEST_F(SwdotTest, DivergenceMatchesFortranReference) {
     }
   }
 
-  // 周期列的清零单独验一次：上面那条是两边对照，一起错也看不出来。
+  // Verify periodic column zeroing separately: side-by-side comparison above cannot catch shared bugs.
   for (const int i : {1, 2, lon1 - 1, lon1}) {
     for (int k = lev0; k <= lev1; ++k) {
       EXPECT_EQ(mine[static_cast<std::size_t>((k - lev0) + nlev * (i - lon0))],
@@ -198,7 +204,7 @@ TEST_F(SwdotTest, DivergenceMatchesFortranReference) {
           << "周期列 i=" << i << " k=" << k << " 没被 divrg.F:41-49 清零";
     }
   }
-  // 而最底那一层在内部列上根本没被写过。
+  // And the bottommost level on interior columns was never written at all.
   for (int i = 3; i <= lon1 - 2; ++i) {
     EXPECT_EQ(mine[static_cast<std::size_t>((lev1 - lev0) + nlev * (i - lon0))],
               kPoison)
@@ -206,13 +212,16 @@ TEST_F(SwdotTest, DivergenceMatchesFortranReference) {
   }
 }
 
-// 散度随层变化时 swdot 的递推仍有闭式解。un = a(k)*λ 让 divrg 的四阶经度差分
-// 恰好等于 a(k)（线性函数的四阶中心差分是精确的），vc = 0，于是
-// S(k) = a(k)*racs(lat)。递推 w(k) = r*w(k+1) + e*dz*S(k)（r = expzmid²）配合
-// 种子 w(lev1) = S(lev1-1)，展开就是下面那个和式。
+// swdot's recursion still has a closed-form solution when divergence varies by
+// level. Setting un = a(k)*lambda makes divrg's 4th-order longitude difference
+// equal a(k) exactly (4th-order centered difference is exact for linear
+// functions), and vc = 0 gives S(k) = a(k)*racs(lat). Expanding
+// w(k) = r*w(k+1) + e*dz*S(k) (r = expzmid^2) with seed w(lev1) = S(lev1-1)
+// yields the sum below.
 //
-// a(k) 必须随层变，否则种子里的 lev1-1 与和式里的任何一项都区分不出来——
-// S 均匀时把种子换成 S(lev0) 结果完全一样。
+// a(k) must vary with level; otherwise the lev1-1 seed is indistinguishable from
+// any term in the sum (if S is uniform, changing the seed to S(lev0) gives the
+// exact same result).
 TEST_F(SwdotTest, RecursionFollowsClosedForm) {
   constexpr double kA = 3.0e3;
   const auto amp = [](int k) { return kA * (1.0 + 0.5 * k); };
@@ -231,7 +240,7 @@ TEST_F(SwdotTest, RecursionFollowsClosedForm) {
   int checked = 0;
   for (int lat = 1; lat <= Lat1(); ++lat) {
     if (constants().FilterChunks(lat) != 0) {
-      continue;  // 极区内 filter_w 会改写，闭式解不适用
+      continue;  // Polar cap is modified by filter_w; closed form does not apply.
     }
     const auto s = [&](int k) { return amp(k) * constants().Racs(lat); };
     const double s_top = s(lev1 - 1);
@@ -258,8 +267,9 @@ TEST_F(SwdotTest, RecursionFollowsClosedForm) {
   EXPECT_GT(checked, 0);
 }
 
-// 零散度极限：un 只随层变、vc 也只随层变，四个差分点两两相等，散度逐位为 0，
-// 于是整条递推的每一项都是 0。风本身非零，所以这不是个空断言。
+// Zero-divergence limit: un and vc vary only with level, so pairs of stencil
+// points are equal and divergence is bitwise 0, making every recursion term 0.
+// The winds themselves are nonzero, so this is not a vacuous check.
 TEST_F(SwdotTest, NonDivergentWindGivesExactlyZeroOmega) {
   const int lev1 = Lev1();
   FillWinds([&](int k, int, int) { return 1.0e4 * (1.0 + 0.1 * k); },
@@ -278,8 +288,8 @@ TEST_F(SwdotTest, NonDivergentWindGivesExactlyZeroOmega) {
   }
 }
 
-// filter_w 与 filter_tn/filter_uv 是同一段代码，只差末尾的 wlimit 钳制。回调用
-// 恒等，把通信与钳制分开来看。
+// filter_w shares the same code as filter_tn/filter_uv, differing only by the
+// trailing wlimit clamp. Use an identity callback to isolate communication from clamping.
 TEST_F(SwdotTest, FilterWClampsAndFilterUpdatedDoesNot) {
   const int lev1 = 3;
   const int lon0 = 5;
@@ -298,7 +308,7 @@ TEST_F(SwdotTest, FilterWClampsAndFilterUpdatedDoesNot) {
     seen_extent = f->Extent();
   };
 
-  // 域带 ±2 晕区，晕区灌毒值：filter_w 只碰 [lon0,lon1]×[lat0,lat1]。
+  // Domain has +/-2 halos filled with poison: filter_w touches only [lon0,lon1]x[lat0,lat1].
   auto make = [&]() {
     tiegcm::Field<3> f({1, lon0 - 2, lat0 - 2}, {lev1, lon1 + 2, lat1 + 2});
     for (int j = lat0 - 2; j <= lat1 + 2; ++j) {
@@ -308,7 +318,7 @@ TEST_F(SwdotTest, FilterWClampsAndFilterUpdatedDoesNot) {
         }
       }
     }
-    // 四种情形：正负各一个超限、正负各一个不超限。
+    // Four cases: one positive/negative overshoot each, one positive/negative in-range each.
     for (int j = lat0; j <= lat1; ++j) {
       for (int i = lon0; i <= lon1; ++i) {
         for (int k = 1; k <= lev1; ++k) {
@@ -332,10 +342,12 @@ TEST_F(SwdotTest, FilterWClampsAndFilterUpdatedDoesNot) {
   EXPECT_EQ(seen_origin[2], lat0) << "收集来的场纬度不含晕区";
   EXPECT_EQ(seen_extent[2], static_cast<std::size_t>(lat1 - lat0 + 1));
 
-  // oplus 的 filter_op（oplus.F:1261）是同一形状只换 kind。order/kind 从写死提
-  // 成参数之后，先钉住它们真的被转发给回调：一条用 Fortran 给 filter_op 的那一
-  // 对 (3, kOplus)，一条用人为的 order=2 作探针——现有三个调用点全是 3，不引入
-  // 第二个值就没法证明 order 不是又被写死在函数里。
+  // filter_op in oplus (oplus.F:1261) has the same shape with a different kind.
+  // After promoting order/kind from hardcoded values to parameters, pin that
+  // they are actually forwarded to the callback: one call uses Fortran's
+  // (3, kOplus) pair for filter_op, and one uses an artificial order=2 probe—all
+  // three existing call sites use 3, so without a second value we couldn't prove
+  // order isn't hardcoded inside the function.
   tiegcm::Field<3> op = make();
   tiegcm::FilterUpdated(LonMax(), &op, 1, lev1, lon0, lon1, lat0, lat1,
                         identity, /*order=*/3, tiegcm::RingFilterKind::kOplus);
@@ -371,9 +383,9 @@ TEST_F(SwdotTest, FilterWClampsAndFilterUpdatedDoesNot) {
   }
 }
 
-// calc_wn（advance.F:969）：omega 取成 k 的线性函数，于是
-// 0.5*(omega_k + omega_{k+1}) 就是 k+0.5 处的值。这个「半层」位移能把层的
-// 错位抓出来，而不用把原公式重抄一遍。最底一层 lev1 必须是 0。
+// calc_wn (advance.F:969): pick omega linear in k so 0.5*(omega_k + omega_{k+1})
+// equals the value at k+0.5. This half-level offset catches level shifts
+// without duplicating the formula. Bottommost level lev1 must be 0.
 TEST_F(SwdotTest, CalcWnIsHalfLevelAverageTimesScaleHeight) {
   const int lev1 = Lev1();
   const int lon0 = 1;
@@ -383,7 +395,7 @@ TEST_F(SwdotTest, CalcWnIsHalfLevelAverageTimesScaleHeight) {
   constexpr int kTime = 1;
 
   const auto omega = [&](int k, int i, int j, int t) {
-    // 两个时间层填不同的值，用来验 CalcWn 真的读了 time_level。
+    // Populate distinct values in the two time levels to verify CalcWn actually reads time_level.
     return (t == kTime ? 0.0 : 1.0e6) + 2.0 * k + 0.01 * i + 0.001 * j;
   };
   const auto scht = [&](int k, int i, int j, int t) {

@@ -41,8 +41,8 @@ class NetcdfFile {
 struct NamedField {
   const char* name;
   Field<4>* field;
-  // 非空表示这个变量受该开关门控：开关为假时 Fortran 不读文件、整块置 0
-  // （nchist.F:1053-1069）。
+  // Non-null means gated by this switch: when false, Fortran skips reading the
+  // file and zeros the array (nchist.F:1053-1069).
   bool PhysicsSpec::* gated_by = nullptr;
 };
 
@@ -160,8 +160,9 @@ std::expected<void, std::string> ReadField(int ncid, const char* name,
   const size_t count[4] = {1, nlev, static_cast<size_t>(nlat),
                            static_cast<size_t>(nlon)};
   std::vector<double> buffer(nlev * static_cast<size_t>(nlat * nlon));
-  // 开关关掉时 Fortran 根本不读文件、把缓冲清零后返回（nchist.F:1053-1069），
-  // 于是写进 State 的就是 0。vector 本身就是零初始化的，跳过读取即等价。
+  // When the switch is off, Fortran skips reading and returns a zeroed buffer
+  // (nchist.F:1053-1069), writing 0 into State. vector is zero-initialized, so
+  // skipping the read is equivalent.
   if (from_file && nc_get_vara_double(ncid, var_id, start, count,
                                       buffer.data()) != NC_NOERR) {
     return std::unexpected(std::string("无法读取 ") + name);
@@ -181,11 +182,13 @@ std::expected<void, std::string> ReadField(int ncid, const char* name,
   return {};
 }
 
-// 六个下边界面之一，(time,lat,lon) 三维。整圈经度一次读满，再按
-// gindex=(i-3) mod nlon 取列：模型列 3..nlon+2 是真实格点，1、2 是 nlon-1、nlon
-// 的周期复制，nlonp3、nlonp4 是 3、4 的复制——这与 Fortran 先 rdlbc 读子域、再
-// mp_periodic_f2d 换周期点（rdsource.F:120-140）的结果逐位相同，但每个任务读的
-// 都是同一份全局数据，所以不需要 MPI，也不管任务怎么切。
+// One of the six lower-boundary surfaces, 3D (time,lat,lon). Reads the full
+// longitude ring at once and indexes columns by gindex=(i-3) mod nlon: model
+// columns 3..nlon+2 are physical points, 1..2 copy nlon-1..nlon, and
+// nlonp3..nlonp4 copy 3..4. Bit-identical to Fortran calling rdlbc per
+// subdomain followed by mp_periodic_f2d (rdsource.F:120-140), while letting
+// every task read global data independently without MPI or decomposition
+// coupling.
 std::expected<void, std::string> ReadBoundary(int ncid, const char* name,
                                               size_t itime, const Grid& grid,
                                               const Domain& domain,
@@ -243,17 +246,18 @@ std::expected<void, std::string> ReadBoundary(int ncid, const char* name,
 }  // namespace
 
 int SourceBoundaryColumn(const int model_lon, const int nlon) {
-  // ((model_lon-3) mod nlon + nlon) mod nlon：C++ 的 %
-  // 对负数是余数，所以要补一次。
+  // ((model_lon-3) mod nlon + nlon) mod nlon: C++ % can be negative, so add
+  // nlon and reduce again.
   const int shifted = ((model_lon - 3) % nlon + nlon) % nlon;
   return shifted;
 }
 
 namespace {
 
-// Fortran 的兜底判据是全数组值等于 field_initval（0）——两个时间层一起看，
-// 但只看本任务读到的内部格点：晕区在 ReadSource 之后才填，且 Fortran 的 all()
-// 同样只覆盖本任务那一份。
+// Fortran's fallback check tests whether the entire array equals
+// field_initval (0) across both time levels, restricted to this task's
+// interior points: halos are filled after ReadSource, and Fortran's all()
+// likewise covers only the task's own slice.
 bool AllZeroInterior(const Field<4>& field, const Grid& grid,
                      const Domain& domain) {
   const int lon0 = domain.ReadLon0();
@@ -272,8 +276,9 @@ bool AllZeroInterior(const Field<4>& field, const Grid& grid,
   return true;
 }
 
-// `ar = ar_glbm` / `ar_nm = ar_glbm` 是 Fortran 的整数组赋值：晕区、两个时间层
-// 一起写。廓线按层号索引，与 field 的第 0 维原点无关之外没有别的映射。
+// `ar = ar_glbm` / `ar_nm = ar_glbm` are whole-array assignments in Fortran,
+// covering halos and both time levels. Profiles are indexed by level offset
+// from dim-0 origin with no other mapping.
 void FillWithProfile(Field<4>* field, std::span<const double> profile) {
   const auto& origin = field->Origin();
   const auto& extent = field->Extent();
@@ -317,8 +322,9 @@ std::expected<void, std::string> ReadSource(
       return read;
     }
   }
-  // 六个下边界面。Fortran 在 nc_rdhist 里读子域、再在 rdsource 里换周期点，
-  // 我们一次读满整圈经度，所以这两步合并成一次读。
+  // Six lower-boundary surfaces. Fortran reads subdomains in nc_rdhist and
+  // exchanges periodic points in rdsource; we read the full longitude ring at
+  // once, combining both steps into a single read.
   const std::array<std::pair<const char*, Surface*>, 6> kSurfaces = {{
       {"TLBC", boundaries.tlbc},
       {"ULBC", boundaries.ulbc},
@@ -333,9 +339,9 @@ std::expected<void, std::string> ReadSource(
       return read;
     }
   }
-  // 读取器的三条兜底，按 Fortran 的次序（rdsource.F:156-183）。每一条都只在
-  // 「整块仍是 field_initval（0）」时生效——不是「变量不存在」才生效；文件里
-  // 有这一列但全是 0，走的是同一条路径。
+  // Three reader fallbacks in Fortran order (rdsource.F:156-183). Each triggers
+  // whenever the array is still all field_initval (0) -- not only when the
+  // variable is missing; a file variable filled with zeros takes the same path.
   if (AllZeroInterior(state->n2d_nm, grid, domain)) {
     state->n2d_nm = state->n2d;
   }
@@ -351,12 +357,14 @@ std::expected<void, std::string> ReadSource(
     FillWithProfile(&state->ar, argon_glbm);
     FillWithProfile(&state->ar_nm, argon_glbm);
   }
-  // 氦：rdf4d 在 calc_helium<=0 时不读文件、整块清零（nchist.F:1059-1070），
-  // readsource 随后看到全数组还是 0 就把 he 与 he_nm 填成 pshelb
-  // （rdsource.F:178-183，全数组，两个时间层与晕区都算）。两步都写出来，
-  // 于是「开关关掉」与「文件里没有氦」共用同一道判据。少这一步的话降级位形
-  // 顶层多出的氦会把 cpktkm 的 cp/kt 抬高 1.4 倍（氦的系数 5/4 与 299 是各自
-  // 式子里最大的），而四个系数几乎相等的 km 完全看不出异常。
+  // Helium: rdf4d skips reading and zeros the array when calc_helium<=0
+  // (nchist.F:1059-1070); readsource then sees all-zeros and fills both he and
+  // he_nm with pshelb (rdsource.F:178-183, full array including both time
+  // levels and halos). Implementing both steps shares the same check for
+  // "switch off" and "helium absent from file". Omitting this leaves excess
+  // helium at the top in degraded configs, inflating cp/kt in cpktkm by 1.4x
+  // (helium's coefficients 5/4 and 299 are the largest in their formulas), while
+  // km has four nearly equal coefficients and hides the error.
   if (!physics.calc_helium) {
     state->he.Fill(0.0);
     state->he_nm.Fill(0.0);

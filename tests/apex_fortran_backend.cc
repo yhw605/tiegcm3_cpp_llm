@@ -1,6 +1,6 @@
-// 测试专用：ApexFortranBackend（调 bind(C) 的过渡后端）。
-// 只链给测试二进制做差分对照；生产库 tiegcm_electrodynamics 不含它，
-// 不链接任何 Fortran（见 electrodynamics/CMakeLists）。
+// Test-only: ApexFortranBackend (transitional backend calling bind(C)).
+// Linked only into test binaries for differential checks; the production library
+// tiegcm_electrodynamics does not include it and links no Fortran (see electrodynamics/CMakeLists).
 #include "apex.h"
 
 extern "C" {
@@ -22,7 +22,7 @@ void tiegcm_apex_dypol(double date, double* colat, double* elon, double* vp);
 void tiegcm_apex_sunloc(int iyr, int iday, double secs, double* sbsllat,
                         double* sbsllon, double* xmlon);
 
-// 注入/取消注入 gb/gv（长度 ncoef），对应 apex.F90 的 apex_set_cofrm。
+// Inject / reset gb/gv (length ncoef), corresponding to apex_set_cofrm in apex.F90.
 void tiegcm_apex_set_cofrm(const double* gb, const double* gv, int ncoef);
 void tiegcm_apex_builtin_cofrm();
 }
@@ -59,7 +59,7 @@ int ApexFortranBackend::Setup(double date, std::span<const double> gplat_deg,
     tiegcm_apex_builtin_cofrm();
   } else {
     if (!igrf_) {
-      // 没有显式配置就用仓库 pin 的世代；pin 的文件读不到是硬错误。
+      // Use the repo-pinned generation if not explicitly configured; failure to load the pinned file is a hard error.
       auto pinned = IgrfTable::Load(DefaultIgrfCoeffsPath());
       if (!pinned) {
         note_ = pinned.error();
@@ -76,7 +76,7 @@ int ApexFortranBackend::Setup(double date, std::span<const double> gplat_deg,
     tiegcm_apex_set_cofrm(coefficients->gb.data(), coefficients->gv.data(),
                           kApexCoefSize);
   }
-  // apex_mka 的哑元是 intent(inout) 但只读不改，const_cast 安全。
+  // apex_mka declares dummy arguments as intent(inout) but only reads them, so const_cast is safe.
   tiegcm_apex_mka(date, const_cast<double*>(gplat_deg.data()),
                   const_cast<double*>(gplon_deg.data()),
                   const_cast<double*>(gpalt_km.data()),

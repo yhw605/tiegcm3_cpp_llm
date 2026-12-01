@@ -11,8 +11,10 @@ void FilterRing(int lon_max, Field<3>* w, int lev0, int lev1, int lon0,
                 int lon1, int lat0, int lat1, const GlobalRingFilter& filter,
                 int order, RingFilterKind kind, bool clamp) {
   if (filter) {
-    // 经度整圈且 k 范围对齐时原地滤波（MakeGlobalRingFilter 仅触碰高纬活跃行，
-    // 跳过整场 5 MB × 2 往返 memcpy，每步 21 次调用共省 ~420 MB 主存流量）。
+    // Filter in place when full-circle in longitude and k-range aligned
+    // (MakeGlobalRingFilter only touches active high-latitude rows, skipping
+    // two 5 MB round-trip memcpys per field and saving ~420 MB DRAM traffic
+    // across 21 calls per step).
     const bool in_place =
         (lon0 == 1 && lon1 == lon_max && w->Origin()[0] == lev0 &&
          static_cast<int>(w->Extent()[0]) == (lev1 - lev0 + 1));

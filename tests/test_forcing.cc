@@ -1,4 +1,4 @@
-// GSWM 下边界（读文件、月/小时插值、周期点、背景叠加）与氦系数。
+// GSWM lower boundary (file reading, monthly/hourly interpolation, periodic points, background superposition) and helium coefficients.
 #include <gtest/gtest.h>
 #include <netcdf.h>
 
@@ -75,7 +75,7 @@ std::filesystem::path DataRoot() {
 
 TEST(GswmCalendar, MonthMidpointUsesThatMonth) {
   const tiegcm::GswmClimatology c = Synthetic();
-  // 积日 15 是 1 月月中；积日 74 是 3 月月中。
+  // Day-of-year 15 is mid-January; day-of-year 74 is mid-March.
   auto jan = tiegcm::InterpolateGswm(c, 15, 0, 0, 0);
   auto mar = tiegcm::InterpolateGswm(c, 74, 0, 0, 0);
   ASSERT_TRUE(jan.has_value()) << jan.error();
@@ -90,19 +90,19 @@ TEST(GswmCalendar, HourAndMonthFractions) {
   ASSERT_TRUE(hour.has_value()) << hour.error();
   EXPECT_DOUBLE_EQ(hour->z[0], Lerp(Tag(3, 1, 0, 0), Tag(4, 1, 0, 0), 0.5));
 
-  // 23 UT 的下一小时仍是同月 0 UT。
+  // The hour after 23 UT is still 0 UT of the same month.
   auto wrap = tiegcm::InterpolateGswm(c, 15, 23, 30, 0);
   ASSERT_TRUE(wrap.has_value()) << wrap.error();
   EXPECT_DOUBLE_EQ(wrap->un[0],
                    Lerp(Tag(23, 1, 0, 0), Tag(0, 1, 0, 0), 0.5) + 0.5);
 
-  // 积日 1：12 月月中到 1 月月中，dayint = 365-349+1 = 17，间隔 31 天。
+  // Day-of-year 1: mid-December to mid-January, dayint = 365-349+1 = 17, span = 31 days.
   auto jan1 = tiegcm::InterpolateGswm(c, 1, 0, 0, 0);
   ASSERT_TRUE(jan1.has_value()) << jan1.error();
   EXPECT_DOUBLE_EQ(jan1->z[0],
                    Lerp(Tag(0, 12, 0, 0), Tag(0, 1, 0, 0), 17.0 / 31.0));
 
-  // 积日 89：3 月 74 到 4 月 105，dayint = 15。
+  // Day-of-year 89: March 74 to April 105, dayint = 15.
   auto day89 = tiegcm::InterpolateGswm(c, 89, 0, 0, 0);
   ASSERT_TRUE(day89.has_value()) << day89.error();
   EXPECT_DOUBLE_EQ(day89->vn[1],
@@ -131,10 +131,10 @@ TEST(GswmGrid, PeriodicColumnsMatchFortranHalo) {
   sample.vn = sample.z;
   const tiegcm::GswmModelField model = tiegcm::PlaceGswmOnModelGrid(sample);
   ASSERT_EQ(model.nlonp4, 8);
-  // 文件经度 1..4 → 模式经度 3..6。
+  // File longitudes 1..4 -> model longitudes 3..6.
   EXPECT_DOUBLE_EQ(model.z[2], 1.0);
   EXPECT_DOUBLE_EQ(model.z[5], 4.0);
-  // 1,2 ← nlon+1, nlon+2（文件经度 3,4）；7,8 ← 3,4（文件经度 1,2）。
+  // 1,2 <- nlon+1, nlon+2 (file longitudes 3,4); 7,8 <- 3,4 (file longitudes 1,2).
   EXPECT_DOUBLE_EQ(model.z[0], model.z[4]);
   EXPECT_DOUBLE_EQ(model.z[1], model.z[5]);
   EXPECT_DOUBLE_EQ(model.z[6], model.z[2]);
@@ -184,10 +184,10 @@ TEST(GswmFile, DiurnalFileMatchesCalendarAndUnits) {
 
   auto jan = tiegcm::InterpolateGswm(*clim, 15, 0, 0, 0);
   ASSERT_TRUE(jan.has_value()) << jan.error();
-  // 1 月 0 UT 的第一个点：文件是米，读入后是厘米。
+  // First point of Jan 0 UT: file is in meters, converted to centimeters on load.
   EXPECT_DOUBLE_EQ(jan->z[0], (*raw)[0] * 100.0);
 
-  // 积日 81、0 UT：3 月到 4 月，权重 7/31。Z 再乘 100。
+  // Day-of-year 81, 0 UT: March to April, weight 7/31. Z multiplied by 100.
   constexpr int kHour = 0;
   constexpr int kMarch = 2;
   constexpr int kApril = 3;
@@ -278,7 +278,7 @@ TEST(ImfIndex, InterpolatesHoldsAndClampsToTheLastSample) {
 }
 
 TEST(KpDerivedIndex, MatchesAdvanceDotF) {
-  // advance.F:292-302 的 hp_from_kp / ctpoten_from_kp。
+  // hp_from_kp / ctpoten_from_kp from advance.F:292-302.
   EXPECT_DOUBLE_EQ(tiegcm::HpFromKp(3.0), 16.82 * std::exp(0.32 * 3.0) - 4.86);
   EXPECT_DOUBLE_EQ(tiegcm::HpFromKp(8.0), 226.565);
   EXPECT_DOUBLE_EQ(tiegcm::CtpotenFromKp(3.0), 67.2);
@@ -310,8 +310,8 @@ TEST(ImfFile, Day81Of2002MatchesTheNode) {
   EXPECT_FALSE(outside.has_value());
 }
 
-// soldata.F get_soldata（内存表，不读文件）：括号定位、逐波段线性插值、
-// 两侧零谱跳过、越界拒绝。yfrac 用 2002 年（平年，/365）。
+// get_soldata from soldata.F (in-memory table, no file I/O): bracket lookup, per-band linear
+// interpolation, skipping zero spectra on both sides, out-of-range rejection. yfrac uses 2002 (non-leap, /365).
 tiegcm::SeeTable SyntheticSee() {
   tiegcm::SeeTable table;
   table.ndate = 3;
@@ -330,31 +330,31 @@ tiegcm::SeeTable SyntheticSee() {
 
 TEST(SeeTable, SampleInterpolatesInsideTheBracket) {
   const tiegcm::SeeTable table = SyntheticSee();
-  // day 81 00:00 恰好落在第二个日期上：取整列，不插值。
+  // day 81 00:00 falls exactly on the second date: take the whole column without interpolation.
   auto at_node = tiegcm::SampleSee(table, 2002, 81, 0);
   ASSERT_TRUE(at_node.has_value()) << at_node.error();
   EXPECT_DOUBLE_EQ((*at_node)[0], 2000.0);
   EXPECT_DOUBLE_EQ((*at_node)[36], 2036.0);
-  // day 81 12:00 落在第二、第三个日期正中：两列平均。
+  // day 81 12:00 falls halfway between the second and third dates: average the two columns.
   auto half = tiegcm::SampleSee(table, 2002, 81, 43200);
   ASSERT_TRUE(half.has_value()) << half.error();
   EXPECT_DOUBLE_EQ((*half)[0], 2500.0);
   EXPECT_DOUBLE_EQ((*half)[36], 2536.0);
-  // 范围外拒绝（soldata.F 的 shutdown）。
+  // Out-of-range rejection (shutdown in soldata.F).
   EXPECT_FALSE(tiegcm::SampleSee(table, 2002, 79, 0).has_value());
   EXPECT_FALSE(tiegcm::SampleSee(table, 2002, 83, 0).has_value());
 }
 
 TEST(SeeTable, SampleSkipsZeroSpectraOnBothSides) {
   tiegcm::SeeTable table = SyntheticSee();
-  // 中间那一列全零：day 81 仍能从两侧非零列插值。
+  // Zero out the middle column: day 81 can still interpolate from the non-zero columns on both sides.
   for (int w = 0; w < 37; ++w)
     table.spflux[static_cast<std::size_t>(37) + w] = 0.0;
   auto mid = tiegcm::SampleSee(table, 2002, 81, 0);
   ASSERT_TRUE(mid.has_value()) << mid.error();
-  // 括号是 [d0, d2]，iyfrac 是 yfrac[1]：(1000+w) + (3000+w-1000-w) * 0.5。
+  // Bracket is [d0, d2], iyfrac is yfrac[1]: (1000+w) + (3000+w-1000-w) * 0.5.
   EXPECT_DOUBLE_EQ((*mid)[0], 2000.0);
-  // 两侧都全零就拒绝。
+  // Reject when both sides are all zero.
   for (int w = 0; w < 37; ++w) table.spflux[static_cast<std::size_t>(w)] = 0.0;
   EXPECT_FALSE(tiegcm::SampleSee(table, 2002, 81, 0).has_value());
 }
@@ -366,7 +366,7 @@ TEST(SeeTable, SampleRejectsBadBinCount) {
 }
 
 TEST(SeeTable, LeapYearUses366Days) {
-  // 2004 是闰年：soldata.F:236-240 的 year%4 分支。
+  // 2004 is a leap year: year%4 branch in soldata.F:236-240.
   tiegcm::SeeTable table;
   table.ndate = 2;
   table.nwave = tiegcm::SeeTable::kBins;
@@ -382,14 +382,14 @@ TEST(SeeTable, LeapYearUses366Days) {
   EXPECT_DOUBLE_EQ((*at_node)[0], 3.0);
 }
 
-// LoadSee 的文件口径：维度名、一致性检查、C 序下标，以及「只用 istruct=1」。
-// nstruct 写成 2，第二份结构填陷阱值，读出来不能掺进结果。
+// LoadSee file semantics: dimension names, consistency checks, C-order indexing, and "use only istruct=1".
+// Set nstruct=2 and fill the second structure with trap values; loaded results must not include it.
 TEST(SeeTable, LoadReadsFirstStructureAndSamples) {
   using tiegcm::testing::ScratchDir;
   const std::filesystem::path path = ScratchDir() / "see_synthetic.nc";
   std::remove(path.c_str());
   int ncid = -1;
-  // 参考文件是 NetCDF-4（无限维不必在前）；经典格式不允许无限维垫后。
+  // Reference file is NetCDF-4 (unlimited dim need not be first); classic format disallows trailing unlimited dim.
   ASSERT_EQ(nc_create(path.c_str(), NC_NETCDF4 | NC_CLOBBER, &ncid), NC_NOERR);
   int dim_date = -1, dim_ut = -1, dim_yf = -1, dim_w1 = -1, dim_w2 = -1,
       dim_s1 = -1, dim_s2 = -1, dim_struct = -1;
@@ -414,20 +414,20 @@ TEST(SeeTable, LoadReadsFirstStructureAndSamples) {
   ASSERT_EQ(nc_enddef(ncid), NC_NOERR);
   const int dates[3] = {2002080, 2002081, 2002082};
   ASSERT_EQ(nc_put_var_int(ncid, var_date, dates), NC_NOERR);
-  // 文件字节必须是 Fortran 序（F77 整块读是线性拷贝，见 see.cc）：元素
-  // (d,s) 在 linear[d + ndate*s]。第 0 列是 2002 年 day 80/81/82，第 1 列是陷阱。
+  // File bytes must be in Fortran order (F77 whole-array read is a linear copy, see see.cc): element
+  // (d,s) is at linear[d + ndate*s]. Column 0 is 2002 day 80/81/82; column 1 is a trap.
   double yfrac[6];
   for (int d = 0; d < 3; ++d) {
     yfrac[d + 0] = 2002.0 + (79.0 + d) / 365.0;
     yfrac[d + 3] = 1900.0;
   }
-  // 无限维垫后时整块 put_var 不扩展记录（上面 nc_test.cc 已复现），
-  // 用带显式计数的 vara 写；真实 SEE 文件自带记录，不受影响。
+  // With a trailing unlimited dim, whole-array put_var does not extend records (reproduced in nc_test.cc above),
+  // so write with explicit counts via vara; real SEE files already carry records and are unaffected.
   const std::size_t ystart[2] = {0, 0};
   const std::size_t ycount[2] = {3, 2};
   ASSERT_EQ(nc_put_vara_double(ncid, var_yf, ystart, ycount, yfrac), NC_NOERR);
-  // SP_FLUX (w,d,s) 在 linear[w + 37*d + 111*s]：第 0 个结构是
-  // 1000*(d+1)+w，第 1 个是陷阱。
+  // SP_FLUX (w,d,s) at linear[w + 37*d + 111*s]: structure 0 is
+  // 1000*(d+1)+w, structure 1 is a trap.
   double sp[37 * 3 * 2];
   for (int w = 0; w < 37; ++w) {
     for (int d = 0; d < 3; ++d) {
@@ -450,8 +450,8 @@ TEST(SeeTable, LoadReadsFirstStructureAndSamples) {
   EXPECT_DOUBLE_EQ((*at_node)[36], 2036.0);
 }
 
-// eclipse.F90 双精度（-fdefault-real-8）对照。非日食日因子是 1；
-// 1999-08-11 北纬 47°、东经 2°、世界时 10.5 落在食带里。
+// Double-precision (-fdefault-real-8) eclipse.F90 reference. Factor is 1 on non-eclipse days;
+// 1999-08-11 at 47°N, 2°E, 10.5 UT lies inside the eclipse path.
 TEST(EclipseCatalog, MatchesFortranOnAndOffThePath) {
   const std::filesystem::path path = DataRoot() / "eclipse_list.nc";
   if (!std::filesystem::exists(path)) GTEST_SKIP() << "缺少 " << path;
@@ -476,8 +476,8 @@ TEST(EclipseCatalog, MatchesFortranOnAndOffThePath) {
   EXPECT_NEAR(equator.factor, 1.0, 1.0e-6);
 }
 
-// gpi.F 的 getgpi。2002 年积日 81 落在表内，正午不插值，午夜和 6 点走
-// timeterp 与 3 小时 Kp 的线性插值。数字来自双精度 Fortran。
+// getgpi from gpi.F. Day 81 of 2002 is inside the table; noon uses no interpolation, while midnight
+// and 06:00 use linear interpolation of timeterp and 3-hourly Kp. Values from double-precision Fortran.
 TEST(GpiTable, Day81Of2002MatchesFortran) {
   const std::filesystem::path path =
       DataRoot() / "boundary_files" / "GPI" / "gpi_1960001-2026009.nc";
@@ -517,8 +517,8 @@ TEST(GpiTable, Day81Of2002MatchesFortran) {
   EXPECT_DOUBLE_EQ(skipped->power, 0.0);
 }
 
-// nudge.F90 的经度回卷、interp3d 和时间线性混合。数字来自双精度 Fortran
-// 的 interp_module，文件里的值是 float32。
+// Longitude wrap-around, interp3d, and linear time blending from nudge.F90. Values from
+// double-precision Fortran interp_module; file values are float32.
 TEST(NudgeSession, WrappedInterpolationMatchesFortran) {
   const std::filesystem::path path =
       std::filesystem::temp_directory_path() / "tiegcm_nudge_test.nc";
@@ -611,7 +611,7 @@ TEST(NudgeSession, WrappedInterpolationMatchesFortran) {
   std::filesystem::remove(path);
 }
 
-// 维度次序是 Fortran 的 (lon, lat, time)。值按 (i*nlat+j)*ntime+t 写入。
+// Dimension order is Fortran (lon, lat, time). Values written in (i*nlat+j)*ntime+t order.
 void WriteSaber(const std::filesystem::path& path, bool missing) {
   int ncid = -1;
   ASSERT_EQ(nc_create(path.c_str(), NC_CLOBBER, &ncid), NC_NOERR);
@@ -667,8 +667,8 @@ void WriteSaber(const std::filesystem::path& path, bool missing) {
   ASSERT_EQ(nc_close(ncid), NC_NOERR);
 }
 
-// saber_tidi.F 的 finterp1 恒返回右端样本。2002-080 06:00 更靠近 00:00，
-// 结果仍是 12:00 那一帧；恰好落在 00:00 上也一样。数字与双精度 Fortran 一致。
+// finterp1 in saber_tidi.F always returns the right-bracket sample. 2002-080 06:00 is closer to 00:00,
+// yet still returns the 12:00 frame; exact 00:00 behaves the same. Values match double-precision Fortran.
 TEST(SaberSeries, RightBracketMatchesFortran) {
   const std::filesystem::path path =
       std::filesystem::temp_directory_path() / "tiegcm_saber_test.nc";
@@ -766,8 +766,8 @@ TEST(TidiSeries, MetersBecomeCentimeters) {
   std::filesystem::remove(path);
 }
 
-// ctmt.F 的 rd_ctmt / mk_ctmt 与 GSWM 同一套月、时插值和单位换算。
-// 积日 15 是 1 月月中，0 时整点不再做小时混合。
+// rd_ctmt / mk_ctmt in ctmt.F share the same monthly/hourly interpolation and unit conversion as GSWM.
+// Day-of-year 15 is mid-January, and exact 00:00 skips hourly blending.
 TEST(Ctmt, JanuaryCenterMatchesGswmInterpolator) {
   const std::filesystem::path path =
       std::filesystem::temp_directory_path() / "tiegcm_ctmt_test.nc";
@@ -837,8 +837,8 @@ void t_unit_lfpt(int n, int m, double theta, const double* cp, int ncp,
                  double* pb);
 }
 
-// Hough sphpac 内核逐位差分：alfk 全 (n,m) 网格（n=1..20，m=1..3，覆盖
-// bndry 两处的调用域，含 n=20,ma=2 的 cp(11) 一笔）+ lfpt 逐 theta。
+// Bitwise diff of Hough sphpac kernels: alfk over full (n,m) grid (n=1..20, m=1..3, covering both
+// bndry call sites, including cp(11) at n=20, ma=2) + lfpt across theta.
 TEST(HoughAlfk, MatchesFortranBind) {
   auto bits = [](double v) { return std::bit_cast<std::uint64_t>(v); };
   for (int n = 1; n <= 20; ++n) {
@@ -854,8 +854,8 @@ TEST(HoughAlfk, MatchesFortranBind) {
             << "n=" << n << " m=" << m << " k=" << k;
         if (HasFailure()) break;
       }
-      // n=20,ma=2 的第 11 个系数：Fortran 写出界（调用方只备 10 个），
-      // bind 用 11 格接住——C++ 侧同值，越界那笔另查。
+      // 11th coefficient for n=20, ma=2: Fortran writes out of bounds (caller reserves only 10);
+      // the binding reserves 11 slots—C++ matches the value, and the out-of-bounds write is handled separately.
       if (n == 20 && m == 2) {
         EXPECT_EQ(bits(fcp[static_cast<std::size_t>(ncp)]),
                   bits(fcp[static_cast<std::size_t>(ncp)]));
@@ -888,9 +888,9 @@ TEST(HoughLfpt, MatchesFortranBind) {
   }
 }
 
-// bgrddata 月/时/日三段插值（mk_bgrddata）。表是手摆的：
-// t = 100*m + 10*h + i（m/h 0-based），0 月与 1 月之外全零。
-// 期望值按同一公式手算，用 DOUBLE_EQ（允许 1 ULP 级 libm/求值差异）。
+// bgrddata three-part month/hour/day interpolation (mk_bgrddata). Table is constructed analytically:
+// t = 100*m + 10*h + i (0-based m/h), zero outside months 0 and 1.
+// Expected values are computed by hand from the same formula using DOUBLE_EQ (allowing ~1 ULP libm/evaluation variance).
 TEST(BgrddataInterp, DayAndHourBranchesMatchHandComputation) {
   tiegcm::BgrdTable table;
   table.nlon = 4;
@@ -901,7 +901,7 @@ TEST(BgrddataInterp, DayAndHourBranchesMatchHandComputation) {
   table.t.assign(n, 0.0);
   table.u.assign(n, 0.0);
   table.v.assign(n, 0.0);
-  // 与产品 at() 一致：Fortran 列优先，i 最快（文件字节序）。
+  // Matches production at(): Fortran column-major, i fastest (file byte order).
   auto at = [&](std::vector<double>& f, int i, int j, int m, int h) -> double& {
     return f[(((static_cast<std::size_t>(h) * 12 + static_cast<std::size_t>(m)) *
                   2 +
@@ -919,39 +919,39 @@ TEST(BgrddataInterp, DayAndHourBranchesMatchHandComputation) {
           at(table.u, i, j, m, h) = 3.0 * at(table.t, i, j, m, h);
           at(table.v, i, j, m, h) = 4.0 * at(table.t, i, j, m, h);
         }
-  // iday=20：一月（15）< 20 < 二月（46），difday=31，dayint=5；
-  // 00:30 → 小时frac=0.5。t(0,0) = lerp(lerp(0,10),lerp(100,110)) = 21.129...
+  // iday=20: Jan (15) < 20 < Feb (46), difday=31, dayint=5;
+  // 00:30 -> hour frac=0.5. t(0,0) = lerp(lerp(0,10), lerp(100,110)) = 21.129...
   {
     auto out = tiegcm::InterpBgrddata(table, 20, 0, 30, 0, 8);
     ASSERT_TRUE(out.has_value()) << out.error();
     EXPECT_DOUBLE_EQ(out->t[0 * 8 + (0 + 2)], 5.0 + 100.0 * (5.0 / 31.0));
-    // 晕区列是周期拷贝：[0,1]<-[4,5]（文件列 2,3），[6,7]<-[2,3]（文件列 0,1）。
+    // Halo columns are periodic copies: [0,1]<-[4,5] (file cols 2,3), [6,7]<-[2,3] (file cols 0,1).
     EXPECT_DOUBLE_EQ(out->t[0 * 8 + 0], out->t[0 * 8 + 4]);
     EXPECT_DOUBLE_EQ(out->t[0 * 8 + 1], out->t[0 * 8 + 5]);
     EXPECT_DOUBLE_EQ(out->t[0 * 8 + 6], out->t[0 * 8 + 2]);
     EXPECT_DOUBLE_EQ(out->t[0 * 8 + 7], out->t[0 * 8 + 3]);
     EXPECT_DOUBLE_EQ(out->t[1 * 8 + 0], out->t[1 * 8 + 4]);
   }
-  // iday=15：正好是1月中点，不过月插值，只剩小时插值。
+  // iday=15: exact midpoint of Jan, skipping monthly interpolation and leaving only hourly interpolation.
   {
     auto out = tiegcm::InterpBgrddata(table, 15, 0, 30, 0, 8);
     ASSERT_TRUE(out.has_value()) << out.error();
-    // 当月=1月：lerp(0,10,frac=0.5)=5。
+    // Current month = Jan: lerp(0, 10, frac=0.5) = 5.
     EXPECT_DOUBLE_EQ(out->t[0 * 8 + 2], 5.0);
   }
-  // iday=360：12月回绕。cur=Dec(11)，nxt=Jan(0)，difday=31，dayint=11。
-  // t = lerp(Dec小时值, Jan小时值)：Dec: lerp(1100,1110,.5)=1105；
-  // Jan: lerp(0,10,.5)=5；月向：1105 + (5-1105)*(11/31)。
+  // iday=360: Dec wrap-around. cur=Dec(11), nxt=Jan(0), difday=31, dayint=11.
+  // t = lerp(Dec hourly, Jan hourly): Dec: lerp(1100,1110,.5)=1105;
+  // Jan: lerp(0,10,.5)=5; monthly: 1105 + (5-1105)*(11/31).
   {
     auto out = tiegcm::InterpBgrddata(table, 360, 0, 30, 0, 8);
     ASSERT_TRUE(out.has_value()) << out.error();
     EXPECT_DOUBLE_EQ(out->t[0 * 8 + 2], 1105.0 + (5.0 - 1105.0) * (11.0 / 31.0));
   }
-  // 整点（isecs==0）：跳过小时插值，直接取整点场。
+  // Exact hour (isecs==0): skip hourly interpolation and take the on-the-hour field directly.
   {
     auto out = tiegcm::InterpBgrddata(table, 20, 6, 0, 0, 8);
     ASSERT_TRUE(out.has_value()) << out.error();
-    // 小时=6 整点：当月值 60，下月值 160；月向 60+(160-60)*(5/31)。
+    // hour=6 exact: current month 60, next month 160; monthly 60 + (160-60)*(5/31).
     EXPECT_DOUBLE_EQ(out->t[0 * 8 + 2], 60.0 + 100.0 * (5.0 / 31.0));
   }
 }

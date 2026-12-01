@@ -51,7 +51,7 @@ RowSharedState& GetRowShared() {
   return st;
 }
 
-// 同一纬行全在同节点时建一份双槽共享内存窗口，消掉 Gather/Scatter 的 MPI_Alltoallv。
+// When an entire latitude row resides on the same node, allocate a double-buffered shared-memory window to eliminate MPI_Alltoallv in Gather/Scatter.
 double* RowSharedBuf(MPI_Comm row_comm, std::size_t slot_doubles,
                      bool advance_slot) {
   RowSharedState& st = GetRowShared();
@@ -115,8 +115,9 @@ void RowSharedSync(MPI_Comm row_comm) {
   MPI_Win_sync(st.win);
 }
 
-// 与 diag_halo.cc 用的 51-54 错开。同一标签在不同纬度行之间复用没有歧义：
-// 点对点匹配按 (源, 目的, 标签)，而每行里每个任务只收发一条。
+// Disjoint from tags 51-54 used by diag_halo.cc. Reusing the same tag across
+// different latitude rows is unambiguous: point-to-point matching keys on
+// (source, dest, tag), and each task sends/receives only one message per row.
 constexpr int kGatherTag = 61;
 constexpr int kScatterTag = 62;
 
@@ -127,7 +128,7 @@ std::size_t SegmentSize(int lev0, int lev1, int lon0, int lon1, int lat0,
          static_cast<std::size_t>(lat1 - lat0 + 1);
 }
 
-// 打包次序与 mpi.F 的 sndbuf(k,1:nlons,j-j0+1) 一致：层最快，再经度，再纬度。
+// Packing order matches mpi.F sndbuf(k,1:nlons,j-j0+1): level fastest, then longitude, then latitude.
 void Pack(const Field<3>& field, int lev0, int lev1, int lon0, int lon1,
           int lat0, int lat1, double* buffer) {
   const std::size_t nlev = static_cast<std::size_t>(lev1 - lev0 + 1);
@@ -167,8 +168,8 @@ void GatherLons3d(const Grid& grid, const Domain& domain, const int ntask_lon,
   const int row = domain.RankLat();
 
   if (domain.RankLon() == 0) {
-    // 先把全部 irecv 挂出去再 waitall。发送方用的是阻塞 send，接收方此时已经
-    // 挂好，所以不会死锁——次序与 mpi.F:2611-2623 一致。
+    // Post all irecvs before waitall. Senders use blocking send while receivers
+    // are already posted, avoiding deadlock—order matches mpi.F:2611-2623.
     std::vector<MPI_Request> requests(static_cast<std::size_t>(ntask_lon - 1));
     std::vector<std::vector<double>> buffers(
         static_cast<std::size_t>(ntask_lon - 1));
@@ -224,7 +225,7 @@ void ScatterLons3d(const Grid& grid, const Domain& domain, const int ntask_lon,
                 RankOf(t, row, ntask_lon), kScatterTag, ModelComm(),
                 &requests[static_cast<std::size_t>(t - 1)]);
     }
-    // 缓冲区在栈上，必须等发送真的完成才能返回。
+    // Buffers live on the stack (local scope), so wait for sends to complete before returning.
     MPI_Waitall(static_cast<int>(requests.size()), requests.data(),
                 MPI_STATUSES_IGNORE);
     return;
@@ -242,8 +243,8 @@ void ScatterLons3d(const Grid& grid, const Domain& domain, const int ntask_lon,
 
 namespace {
 
-// 本 rank 在这一行的内部纬度里分到的那块（切法与 Distribute1d 一字一致）。
-// 空块时 second < first。
+// Slice of this row's interior latitudes assigned to this rank (partitioning
+// matches Distribute1d verbatim). For an empty slice, second < first.
 std::pair<int, int> LatChunk(const Domain& domain, const int ntask_lon) {
   const int lat0 = domain.Lat0(), lat1 = domain.Lat1();
   const auto [c0, c1] =
@@ -251,7 +252,7 @@ std::pair<int, int> LatChunk(const Domain& domain, const int ntask_lon) {
   return {lat0 + c0 - 1, lat0 + c1 - 1};
 }
 
-// 一次 Alltoallv，只在同纬行通信域 row_comm（ntask_lon 个 rank）内通信。
+// Single Alltoallv within the same-latitude row communicator row_comm (ntask_lon ranks).
 void RowAlltoallv(MPI_Comm row_comm, const int rsize,
                   const std::vector<int>& send_counts,
                   const std::vector<int>& recv_counts,

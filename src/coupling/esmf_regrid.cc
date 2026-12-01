@@ -48,8 +48,9 @@ struct GridHold {
   }
 };
 
-// 库自己补的 MPI_Init 要在退出时配对 MPI_Finalize，否则 prterun 把正常的
-// return 0 判成进程异常退出。应用自己初始化 MPI 时（mpi_main/main.cc）不碰它。
+// Any MPI_Init added by this library must be paired with MPI_Finalize at exit;
+// otherwise prterun treats a normal return 0 as an abnormal termination.
+// Untouched when the application initializes MPI itself (mpi_main/main.cc).
 bool g_mpi_owned = false;
 
 void FinalizeOwnedMpi() {
@@ -62,10 +63,12 @@ void FinalizeOwnedMpi() {
   }
 }
 
-// ESMF 只初始化一次。初始化在 fortran 侧的 esmf_single_init（单 PET VM）：
-// C 接口的 ESMC_Initialize 会按当前 VM 切分网格，np>1 时本地就不是整网格。
-// 无 mpi_main 的单测在 mpirun 下不会自己 MPI_Init，这里先补上，否则包装里
-// MPI_Initialized 为假、ESMF 会拿整个 MPI 世界建 VM，网格又被切开。
+// Initialize ESMF only once via Fortran-side esmf_single_init (single-PET VM):
+// C API ESMC_Initialize decomposes grids across the current VM, so under np>1
+// each rank would not hold the full grid locally. Unit tests without mpi_main
+// under mpirun do not call MPI_Init themselves, so ensure it here; otherwise
+// MPI_Initialized would be false in the wrapper, ESMF would build a VM over
+// the whole MPI world, and the grid would still be split.
 extern "C" void esmf_single_init();
 
 int EnsureEsf() {
@@ -87,7 +90,7 @@ std::string Rc(const char* what, int rc) {
   return std::string(what) + " 失败，ESMF rc=" + std::to_string(rc);
 }
 
-// 无周期维的网格：目的侧矩形用它（一段经度不是整圈，见 esmf_regrid.h 的说明）。
+// Non-periodic grid: used for destination rectangles (a longitude slice is not a full circle; see esmf_regrid.h).
 ESMC_Grid MakePlainGrid(int ni, int nj, int* rc) {
   int max_index[2] = {ni, nj};
   ESMC_InterArrayInt max_arg;
@@ -178,15 +181,20 @@ bool MakeSlot(ESMC_Grid grid, int nk, const char* name, Slot* slot) {
   return rc == 0 && slot->ptr != nullptr;
 }
 
-// 把一整块 field 存储清成 0。目的网格上有些点落在源覆盖范围之外（磁网格 j=9 与
-// j=93 两行里地理纬越过源边界 ±88.75 的点，三维那几场同样有），ESMF 双线性路由对
-// 它们的语义是「不写」（unmappedaction=IGNORE），于是这些格子保留的是 ESMF 那块
-// field 内存的上一次残留。不清零时实测（20 号 §6.71，逐行位哈希）：同一份地理源数据
-// 在各 rank、各 `MALLOC_PERTURB_` 图案下逐位相同，但磁网格上 sini/be3/adota1 的第
-// 9、93 行**跨 rank 不一致**——每个 rank 用自己的那份几何跑场线积分，再把结果
-// Allgatherv 拼回全局，于是 1–2 位的差别被摊到整个求解上，放大成 POTEN 的 1e-9。
-// apply 之前清零，跨 rank 的不一致归零（实测 0 行）。剩下的「同一 rank 跨运行仍有
-// 24 个点差 1–2 位」在 ESMF 内部（建路由前同样清零并不解决，见 §6.71），本层管不到。
+// Zero an entire field's storage. Some destination grid points lie outside the
+// source coverage (points on magnetic rows j=9 and j=93 whose geographic lat
+// exceeds the source boundary ±88.75, as well as in the 3D fields). ESMF
+// bilinear routing leaves them unwritten (unmappedaction=IGNORE), so those cells
+// retain leftovers from previous uses of that ESMF field buffer. Measured
+// without zeroing (doc 20 §6.71, row-wise bit hashes): the same geographic
+// source data is bit-identical across all ranks and `MALLOC_PERTURB_` patterns,
+// yet rows 9 and 93 of sini/be3/adota1 on the magnetic grid **differ across ranks**—
+// each rank runs field-line integration on its own geometry copy and Allgathervs
+// back to the global field, spreading 1–2 ULP diffs across the solve and
+// amplifying to 1e-9 in POTEN. Zeroing before apply eliminates cross-rank
+// discrepancies (0 differing rows measured). The remaining "24 points still differ
+// by 1–2 ULPs across runs on the same rank" lies inside ESMF (zeroing before
+// route creation does not fix it; see §6.71) and is outside this layer's control.
 void Clear(const Slot& slot) {
   const std::size_t count =
       static_cast<std::size_t>(slot.n[0]) *
@@ -243,16 +251,19 @@ void Store(const Slot& slot, std::span<double> dst, int j_skip) {
 
 int Run(const Slot& src, const Slot& dst, ESMC_RouteHandle route) {
   auto region = ESMC_REGION_TOTAL;
-  // 目的场先清零，未映射点才是确定的 0.0 而不是上一场的残留（见 Clear 的注释）。
+  // Zero the destination field first so unmapped points are deterministically 0.0
+  // rather than leftovers from the previous call (see Clear's comment).
   Clear(dst);
   return ESMC_FieldRegrid(src.field, dst.field, route, &region);
 }
 
-// 在一条 (src → dst) 路由上跑合成源场，按 `point_of` 取出每个目的点的矩（目的场是
-// (j*n+i)*nk+k 的布局，`point_of[q]` 是地图第 q 个目的点在这套下标里的位置；nk 层上
-// 的值相同，取 k=0）。源场的 kind：0=常场 1=列号 2=行号 3=列×行 4/5=编码 b 的列号与
-// 交叉矩 6=行号平方 7/8=编码 a/b 的列号平方。结果按 kind 放进 `*parts`（九份都活着
-// 才能喂 WeightMoments——它存的是 span）。
+// Run synthetic source fields along a (src -> dst) route and extract moments for
+// each destination point via `point_of` (destination field layout is
+// (j*n+i)*nk+k, so `point_of[q]` locates the q-th destination point of the map;
+// values are identical across all nk levels, so k=0 is read). Source field kind:
+// 0=constant, 1=col index, 2=row index, 3=col*row, 4/5=col index & cross moment
+// under encoding b, 6=row^2, 7/8=col^2 under encodings a/b. Results are placed in
+// `*parts` by kind (all nine must stay alive to feed WeightMoments, which holds spans).
 bool RunMomentSet(const Slot& src, const Slot& dst, ESMC_RouteHandle route,
                   const std::vector<int>& point_of,
                   std::array<std::vector<double>, 9>* parts) {
@@ -309,7 +320,7 @@ bool RunMomentSet(const Slot& src, const Slot& dst, ESMC_RouteHandle route,
   return true;
 }
 
-// 九份矩 → WeightMoments（列号两编码：1/3/7 是编码 a，4/5/8 是编码 b）。
+// Nine moments -> WeightMoments (two column-index encodings: 1/3/7 use encoding a, 4/5/8 use encoding b).
 WeightMoments MakeWeightMoments(
     const std::array<std::vector<double>, 9>& parts) {
   return WeightMoments{parts[0], parts[1], parts[4], parts[2], parts[3],
@@ -336,7 +347,7 @@ struct EsmfDynamoRoutes {
   int out_nlon = 0;
   int out_nlat = 0;
 
-  // 目的侧矩形的路由，按矩形缓存（np>1 的模型运行只用自己那一块）。
+  // Routes for destination rectangles, cached per rectangle (under np>1 each rank uses only its own tile).
   struct RectRoute {
     GridHold grid;
     Slot dst;
@@ -357,22 +368,26 @@ struct EsmfDynamoRoutes {
     }
   };
   std::vector<std::unique_ptr<RectRoute>> mag2geo_rects;
-  // 磁→地理那两条路由的自有地图（整球一份 + 每块矩形一份）：支撑集与权重都是从路由
-  // 反解出来的，源是曲线网格时不做逐个单元反查。TIEGCM_OWN_REGRID=1 且**每个点都推得
-  // 出来**才启用（20 号 §6.97）。
+  // Own regrid maps for the two mag->geo routes (one global + one per rectangle):
+  // both support and weights are inverted from the route, avoiding per-cell reverse
+  // lookup on a curvilinear source grid. Enabled only when TIEGCM_OWN_REGRID=1 and
+  // **every point** can be deduced (doc 20 §6.97).
   std::unique_ptr<RegridMap> own_mag2geo;
   bool use_own_mag2geo = false;
-  // 地理目的网格是规则经纬网：经度一维存 out_nlon 个，纬度存 out_nlat+2 个（首尾是
-  // ±90 两个极行），模型行号 j（1 起）↔ 这里下标 j——与 Store 的 j_skip=1 同一条约定。
+  // Geographic destination grid is a regular lat/lon grid: 1D out_nlon longitudes
+  // and out_nlat+2 latitudes (first and last are the ±90 polar rows); 1-based model
+  // row j maps to index j here—same convention as Store's j_skip=1.
   std::vector<double> out_lon_deg;
   std::vector<double> out_lat_pad;
 
-  // 自有双线性地图（`regrid.cc`）：与 ESMF 的路由同一张网、同一目的点，只是不经过
-  // ESMF 的 field 布局。开一次、复用整轮（与路由句柄同一口径）。
-  // TIEGCM_OWN_REGRID=1 时 geo→mag 的两条 apply 走这里（20 号 §6.93）。
+  // Own bilinear map (`regrid.cc`): same grid and destination points as the ESMF
+  // route, bypassing ESMF's field layout. Built once and reused for the whole run
+  // (matching the route handle's lifetime).
+  // Both geo->mag apply calls use this when TIEGCM_OWN_REGRID=1 (doc 20 §6.93).
   std::unique_ptr<RegridMap> own_geo2mag;
-  // 二维那五场（sini/be3/adota1/adota2/a1dta2）走的是另一条路由句柄。权重虽然只依赖
-  // 水平几何，但既然是另一条路由，就按它自己反解一张，不假设两条路由给同一个数。
+  // The five 2D fields (sini/be3/adota1/adota2/a1dta2) use a separate route handle.
+  // Although weights depend only on horizontal geometry, invert a separate map from
+  // that route rather than assuming the two routes yield identical numbers.
   std::unique_ptr<RegridMap> own_geo2mag_2d;
   bool use_own_geo2mag = false;
 
@@ -399,7 +414,7 @@ struct EsmfDynamoRoutes {
   }
 };
 
-// 定义在本文件后面。
+// Defined later in this file.
 static int ExtractOwnMagToGeo(const EsmfDynamoRoutes& routes, RegridMap* map);
 static int ExtractOwnMagToGeoRect(const EsmfDynamoRoutes& routes,
                                   const EsmfDynamoRoutes::RectRoute& rr,
@@ -452,7 +467,7 @@ OpenEsmfDynamoRoutes(const int nlon, const int nlat, const int nmlev,
   routes->nmlonp1 = nmlonp1;
   routes->out_nlon = out_nlon;
   routes->out_nlat = out_nlat;
-  // 留下目的网格的坐标，供 OpenMagToGeoRect 建矩形子网格。
+  // Save destination grid coordinates so OpenMagToGeoRect can build rectangular subgrids.
   routes->out_lon_deg.assign(dest_lon_deg.begin(), dest_lon_deg.end());
   routes->out_lat_pad.assign(static_cast<std::size_t>(out_nlat) + 2, 0.0);
   routes->out_lat_pad.front() = -90.0;
@@ -550,8 +565,9 @@ OpenEsmfDynamoRoutes(const int nlon, const int nlat, const int nmlev,
   }
   routes->have_mag_to_geo = true;
 
-  // 默认开：geo→mag 与磁→地理整球都改走自有地图（权重从路由反解，见 §6.96/§6.97）。
-  // `TIEGCM_OWN_REGRID=0` 退回 ESMF 的 apply，用来做 A/B 对照。
+  // Enabled by default: both geo->mag and global mag->geo use own maps (weights
+  // inverted from routes; see §6.96/§6.97). `TIEGCM_OWN_REGRID=0` falls back to
+  // ESMF apply for A/B comparison.
   const bool want_own = [&] {
     const char* e = std::getenv("TIEGCM_OWN_REGRID");
     return e == nullptr || e[0] != '0';
@@ -569,8 +585,10 @@ OpenEsmfDynamoRoutes(const int nlon, const int nlat, const int nmlev,
     routes->own_geo2mag = std::make_unique<RegridMap>(
         BuildBilinearMap(nlon, nlat, g2lon, g2lat, mag_lon_deg, mag_lat_deg));
     routes->own_geo2mag->dst_nlon = nmlonp1;
-    // ESMF 的双线性是按目的**单元**定权的（unfudge 用目的单元四角），接缝那一列我们
-    // 按点定位的解析规则复现不了（20 号 §6.96），所以把它的四权重从路由里反解出来。
+    // ESMF bilinear weights are determined by destination **cell** (unfudge uses
+    // the four corners of the destination cell); our analytic point-lookup rules
+    // cannot reproduce the seam column (doc 20 §6.96), so invert the four weights
+    // directly from the route.
     const auto t0 = std::chrono::steady_clock::now();
     EsmfExtractOwnWeights(*routes, routes->own_geo2mag.get());
     routes->own_geo2mag_2d = std::make_unique<RegridMap>(
@@ -582,7 +600,7 @@ OpenEsmfDynamoRoutes(const int nlon, const int nlat, const int nmlev,
     m2g->src_nlon = nmlon;
     m2g->src_nlat = nmlat;
     m2g->n_dst = out_nlon * out_nlat;
-    m2g->dst_nlon = out_nlon;  // ApplyRegridRect 按这条行的宽度取目的点
+    m2g->dst_nlon = out_nlon;  // ApplyRegridRect indexes destination points using this row stride
     const int m2g_bad = ExtractOwnMagToGeo(*routes, m2g.get());
     const double secs = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now() - t0)
@@ -591,7 +609,7 @@ OpenEsmfDynamoRoutes(const int nlon, const int nlat, const int nmlev,
     if (m2g_bad == 0) {
       routes->own_mag2geo = std::move(m2g);
       routes->use_own_mag2geo = true;
-    } else {  // 有点推不出支撑集就整条退回 ESMF，不做半对半错的地图
+    } else {  // Fall back the whole route to ESMF if any point's support cannot be deduced; never use a half-valid map
       std::fprintf(stderr,
                    "[regrid] 磁→地理整球有 %d 个点推不出支撑集，退回 ESMF\n",
                    m2g_bad);
@@ -608,9 +626,10 @@ OpenEsmfDynamoRoutes(const int nlon, const int nlat, const int nmlev,
   return routes;
 }
 
-// 从 geo→mag 路由里反解每个目的点的四个双线性权重填进 map，返回成功的点数（配
-// regrid.h 的 AttachEsmfWeights）。初始化时九次整场 apply（约 0.06 秒），换来运行时
-// 每一步都不再调 ESMF。
+// Invert the four bilinear weights per destination point from the geo->mag route
+// into map, returning the count of succeeded points (paired with AttachEsmfWeights
+// in regrid.h). Nine full-field applies at init (~0.06 s) avoid calling ESMF on
+// every runtime step.
 int EsmfExtractOwnWeights(const EsmfDynamoRoutes& routes, RegridMap* map) {
   const std::size_t n_pts =
       static_cast<std::size_t>(routes.nmlonp1) * routes.nmlat;
@@ -624,17 +643,19 @@ int EsmfExtractOwnWeights(const EsmfDynamoRoutes& routes, RegridMap* map) {
   return AttachEsmfWeights(map, MakeWeightMoments(parts));
 }
 
-// 磁→地理那两条路由的自有地图：源是曲线网格，没有可用的定位公式，所以支撑集也从矩里
-// 推（DeriveEsmfSupport）。`point_of` 把地图的目的点序号映到这条路由的目的场下标——
-// 整球那条要跳过 ±90 两个极行，矩形那条是恒等。只要有一个点推不出来就不启用（返回
-// 失败点数，调用方据此决定）。
+// Own map for the two mag->geo routes: since the source is a curvilinear grid with
+// no analytic lookup formula, deduce the support from moments as well
+// (DeriveEsmfSupport). `point_of` maps each destination point index in the map to
+// its index in the route's destination field—the global route skips the ±90 polar
+// rows, while the rectangular route is the identity. Disabled if any point fails
+// deduction (returns failure count for the caller to decide).
 static int ExtractOwnMagToGeo(const EsmfDynamoRoutes& routes, RegridMap* map) {
   const int nlon = routes.out_nlon, nlat = routes.out_nlat;
   std::vector<int> point_of(static_cast<std::size_t>(nlon) * nlat);
   for (int j = 0; j < nlat; ++j) {
     for (int i = 0; i < nlon; ++i) {
       point_of[static_cast<std::size_t>(j) * nlon + i] =
-          (j + 1) * nlon + i;  // 目的场的首行是 −90 那个极行
+          (j + 1) * nlon + i;  // First row of destination field is the -90 polar row
     }
   }
   std::array<std::vector<double>, 9> parts;
@@ -658,7 +679,7 @@ static int ExtractOwnMagToGeoRect(const EsmfDynamoRoutes& routes,
   return DeriveEsmfSupport(map, MakeWeightMoments(parts));
 }
 
-// 二维路由（geo2 → mag2）那份的权重反解：与三维那条同一套合成源场，只是场没有层。
+// Weight inversion for the 2D route (geo2 -> mag2): same synthetic source fields as 3D, just without levels.
 int EsmfExtractOwnWeights2d(const EsmfDynamoRoutes& routes, RegridMap* map) {
   const std::size_t n_pts =
       static_cast<std::size_t>(routes.nmlonp1) * routes.nmlat;
@@ -672,8 +693,9 @@ int EsmfExtractOwnWeights2d(const EsmfDynamoRoutes& routes, RegridMap* map) {
   return AttachEsmfWeights(map, MakeWeightMoments(parts));
 }
 
-// 临时切换两条 apply 走不走自有地图，返回切换前的状态。对照工具需要 ESMF 的 apply 当
-// 参照，而自有地图现在是默认。
+// Temporarily toggle whether the two apply paths use own maps, returning the
+// previous state. Comparison tools need ESMF's apply as reference since own maps
+// are now the default.
 bool EsmfSetUseOwn(EsmfDynamoRoutes& routes, bool use_own) {
   const bool before = routes.use_own_geo2mag;
   routes.use_own_geo2mag = use_own;
@@ -781,7 +803,7 @@ std::expected<void, std::string> OpenMagToGeoRect(EsmfDynamoRoutes& routes,
   if (rc != 0) {
     return std::unexpected(Rc("GridAddCoord 矩形", rc));
   }
-  // 经度取 i0..i1、纬度取 padded 数组的下标 j0..j1，两段都连续，直接给指针偏移。
+  // Take longitudes i0..i1 and padded latitudes j0..j1; both slices are contiguous, so pass pointer offsets directly.
   if (!FillCoords(rr->grid.grid, ni, nj,
                   routes.out_lon_deg.data() + static_cast<std::size_t>(i0 - 1),
                   routes.out_lat_pad.data() + static_cast<std::size_t>(j0),
@@ -862,9 +884,11 @@ std::optional<std::pair<int, int>> EsmfMagToGeoRectSourceRows(
   if (rr == nullptr || !rr->use_own) {
     return std::nullopt;
   }
-  // own 地图的支撑集（0 起）：每目的点读 (i0,j0)/(i1,j0)/(i1,j1)/(i0,j1)，
-  // j1=min(j0+1,nlat-1)；pole_row>=0 再读整条源纬圈 pole_row。包络取行方向
-  // 的并，±2 行 padding（ESMF 边缘单元/接缝口径），钳到 [1,nmlat] 后转 1 起。
+  // Support of the own map (0-based): each destination point reads
+  // (i0,j0)/(i1,j0)/(i1,j1)/(i0,j1) with j1=min(j0+1,nlat-1), plus the entire
+  // source latitude circle pole_row when pole_row>=0. Envelope takes the row-wise
+  // union with ±2 row padding (matching ESMF edge cells/seam), clamped to [1,nmlat]
+  // then converted to 1-based.
   int lo = routes.nmlat;
   int hi = -1;
   for (int q = 0; q < rr->own.n_dst; ++q) {
@@ -885,8 +909,9 @@ std::optional<std::pair<int, int>> EsmfMagToGeoRectSourceRows(
   return std::make_pair(lo + 1, hi + 1);
 }
 
-// 见头文件注释：自有地图那条走 ApplyRegridRect（只算矩形、只回要的层），
-// ESMF 参照路径保持原来的「去周期列 → 整域 apply → 抽层」。
+// See header comment: own-map path goes through ApplyRegridRect (computing only the
+// rectangle and only requested levels); ESMF reference path keeps the original
+// "strip periodic column -> global apply -> slice levels".
 void EsmfMagToGeoRectFromPadded(const EsmfDynamoRoutes& routes, const int i0,
                                 const int i1, const int j0, const int j1,
                                 const int k_first, const int nlev_out,

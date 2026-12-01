@@ -34,10 +34,10 @@ std::expected<EField2DOutput, std::string> DynamoEField2D(
 
   const double dlatm = kPiDyn / static_cast<double>(nmlat - 1);
   const double dlonm = 2.0 * kPiDyn / static_cast<double>(nmlon);
-  const double r0m = in.r0 * 1.0e-2;  // 地球半径（米）
+  const double r0m = in.r0 * 1.0e-2;  // Earth radius (m)
 
-  // phim2d 访问器：经度周期晕点（i=0 -> nmlon，i=nmlonp1+1 -> 2）；
-  // 纬度晕点夹取（极行的 ed2/elam 随后被极点块覆盖，故取值不影响结果）。
+  // phim2d accessor: periodic longitude halo (i=0 -> nmlon, i=nmlonp1+1 -> 2);
+  // clamp latitude halos (polar-row ed2/elam are overwritten below, so edge values do not matter).
   auto ph = [&](int i, int j) -> double {
     int ii = i;
     if (i == 0)
@@ -57,7 +57,7 @@ std::expected<EField2DOutput, std::string> DynamoEField2D(
   o.ephi.assign(n2, 0.0);
   o.elam.assign(n2, 0.0);
 
-  // ed1 / ephi（zonal），j=2..nmlat-1：
+  // ed1 / ephi (zonal), j=2..nmlat-1:
   for (int j = 2; j <= nmlat - 1; ++j) {
     const double csth0 = std::cos(-kPiDyn / 2.0 + (j - 1) * dlatm);
     for (int i = 1; i <= nmlonp1; ++i) {
@@ -68,7 +68,7 @@ std::expected<EField2DOutput, std::string> DynamoEField2D(
     }
   }
 
-  // ed2 / elam（meridional），南半球 j<nmlath：
+  // ed2 / elam (meridional), southern hemisphere j<nmlath:
   for (int j = 1; j <= nmlath - 1; ++j) {
     for (int i = 1; i <= nmlonp1; ++i) {
       const double dphi = ph(i, j + 1) - ph(i, j - 1);
@@ -76,7 +76,7 @@ std::expected<EField2DOutput, std::string> DynamoEField2D(
       o.elam[idx(i, j)] = -dphi / (2.0 * dlatm) * in.dt0dts[j - 1];
     }
   }
-  // 北半球 j>nmlath（ed2 变号，elam 不变）：
+  // Northern hemisphere j>nmlath (ed2 flips sign, elam unchanged):
   for (int j = nmlath + 1; j <= nmlat; ++j) {
     for (int i = 1; i <= nmlonp1; ++i) {
       const double dphi = ph(i, j + 1) - ph(i, j - 1);
@@ -85,8 +85,8 @@ std::expected<EField2DOutput, std::string> DynamoEField2D(
     }
   }
 
-  // 极点：四邻平均（fpole2d 取 j=2/3/nmlat-1/nmlat-2 的 ed1/ed2/ephi/elam）。
-  // fpole(i,b,f)：b=1->j2, 3->j(nmlat-1)；f=1 ed1,2 ed2,3 ephi,4 elam。
+  // Poles: 4-neighbor average (fpole2d uses ed1/ed2/ephi/elam at j=2/3/nmlat-1/nmlat-2).
+  // fpole(i,b,f): b=1->j2, 3->j(nmlat-1); f=1 ed1, 2 ed2, 3 ephi, 4 elam.
   auto fpole = [&](int i, int band_j, int f) -> double {
     const std::vector<double>* fld = (f == 1)   ? &o.ed1
                                      : (f == 2) ? &o.ed2
@@ -102,8 +102,8 @@ std::expected<EField2DOutput, std::string> DynamoEField2D(
     int ip3 = i + 3 * nmlon / 4;
     if (ip3 > nmlonp1) ip3 -= nmlon;
     for (int hemi = 0; hemi < 2; ++hemi) {
-      const int bj = (hemi == 0) ? 2 : nmlat - 1;  // band j（南=2，北=nmlat-1）
-      const int jp = (hemi == 0) ? 1 : nmlat;      // 目标极行
+      const int bj = (hemi == 0) ? 2 : nmlat - 1;  // band j (south=2, north=nmlat-1)
+      const int jp = (hemi == 0) ? 1 : nmlat;      // target polar row
       o.ed1[idx(i, jp)] = 0.25 * (fpole(i, bj, 1) - fpole(ip2, bj, 1) +
                                   fpole(ip1, bj, 2) - fpole(ip3, bj, 2));
       o.ed2[idx(i, jp)] = 0.25 * (fpole(i, bj, 2) - fpole(ip2, bj, 2) -
@@ -115,9 +115,9 @@ std::expected<EField2DOutput, std::string> DynamoEField2D(
     }
   }
 
-  // 赤道：二次多项式导数（feq_jpm3 = phim2d 在 eq-3..eq+3）。
+  // Equator: quadratic polynomial derivative (feq_jpm3 = phim2d at eq-3..eq+3).
   auto feq3 = [&](int i, int m) -> double {
-    int ii = (i == nmlonp1) ? 1 : i;  // 周期列
+    int ii = (i == nmlonp1) ? 1 : i;  // periodic column
     return ph(ii, nmlath + m);
   };
   for (int i = 1; i <= nmlonp1; ++i) {
@@ -193,12 +193,13 @@ std::expected<void, std::string> DynamoEField3DInto(const EField3DInput& in,
   const int j_first = in.j_first > 0 ? in.j_first : 1;
   const int j_last = in.j_last > 0 ? in.j_last : nmlat;
 
-  // 若只算包络行，把极行（1 与 nmlat）的 ephi3d 在 j=1/nmlat 外也置零仅在首次；
-  // j_first..j_last 内的全写，其中 k=0 与 k=nmlev-1 的 emz3d 保持 0。
+  // When computing only a band of rows, polar rows (1 and nmlat) of ephi3d outside
+  // j_first..j_last are zeroed only on first allocation; all rows in j_first..j_last
+  // are written, with emz3d kept at 0 for k=0 and k=nmlev-1.
   for (int j = j_first; j <= j_last; ++j) {
     const double dt0 = in.dt0dts[j - 1];
     const std::size_t at =
-        static_cast<std::size_t>(j - 1) * row_stride;  // 本行起点（0 基）
+        static_cast<std::size_t>(j - 1) * row_stride;  // row start (0-based)
     const bool interior_j = (j >= 2 && j <= nmlat - 1);
     const double den =
         interior_j ? (2.0 * dlonm) * std::cos(-kPiDyn / 2.0 + (j - 1) * dlatm)
@@ -207,14 +208,14 @@ std::expected<void, std::string> DynamoEField3DInto(const EField3DInput& in,
 
     for (int i = 1; i <= nmlonp1; ++i) {
       const std::size_t col = at + static_cast<std::size_t>(i - 1) * nmlev;
-      std::size_t up = col + row_stride;  // j+1 行
-      std::size_t dn = col - row_stride;  // j−1 行
-      if (j == nmlat) {  // 跨极：对侧近极带 nmlat−1 行、列号错半周
-        const std::size_t ii = 1 + (i - 1 + nmlon / 2) % nmlon;  // 1 基列号
+      std::size_t up = col + row_stride;  // row j+1
+      std::size_t dn = col - row_stride;  // row j-1
+      if (j == nmlat) {  // across pole: opposite near-pole row nmlat-1, shifted by half circumference
+        const std::size_t ii = 1 + (i - 1 + nmlon / 2) % nmlon;  // 1-based column
         up = static_cast<std::size_t>(nmlat - 2) * row_stride +
              (ii - 1) * static_cast<std::size_t>(nmlev);
       }
-      if (j == 1) {  // 跨极：行 2
+      if (j == 1) {  // across pole: row 2
         const std::size_t ii = 1 + (i - 1 + nmlon / 2) % nmlon;
         dn = row_stride + (ii - 1) * static_cast<std::size_t>(nmlev);
       }
@@ -253,7 +254,7 @@ std::expected<void, std::string> DynamoEField3DInto(const EField3DInput& in,
     }
     if (j == 1) {
       for (int i = 1; i <= nmlonp1; ++i) {
-        const int is = 1 + (i - 1 + nmlon / 4) % nmlon;  // 南极偏移
+        const int is = 1 + (i - 1 + nmlon / 4) % nmlon;  // south pole offset
         for (int k = 1; k <= nmlev; ++k) {
           o.ephi3d[idx3(i, 1, k)] = o.elam3d[idx3(is, 1, k)];
         }
@@ -261,7 +262,7 @@ std::expected<void, std::string> DynamoEField3DInto(const EField3DInput& in,
     }
     if (j == nmlat) {
       for (int i = 1; i <= nmlonp1; ++i) {
-        const int ino = 1 + (i - 1 + (3 * nmlon) / 4) % nmlon;  // 北极偏移
+        const int ino = 1 + (i - 1 + (3 * nmlon) / 4) % nmlon;  // north pole offset
         for (int k = 1; k <= nmlev; ++k) {
           o.ephi3d[idx3(i, nmlat, k)] = o.elam3d[idx3(ino, nmlat, k)];
         }

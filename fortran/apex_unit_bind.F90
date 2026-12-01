@@ -1,8 +1,9 @@
-! Apex-B 单元差分测试专用的 bind(C) 入口。只链接给测试二进制，
-! 生产构建不调这里（mage_oneway 走 C++ 实现，见 apex_math.{h,cc}）。
-! 与 apex_bind.F90 的区别：状态全部显式传入，不依赖调用方的 COMMON 残留。
-! 二维数组一律按一维扁平传递（C++ 行优先 [comp][step]，linear = comp*3+step），
-! 在这里逐元转置进列优先的模块数组，转置写法见注释。
+! bind(C) entry points dedicated to Apex-B unit differential tests. Linked only
+! into test binaries; not called in production builds (mage_oneway uses the C++
+! implementation; see apex_math.{h,cc}).
+! Unlike apex_bind.F90, all state is passed explicitly without relying on caller COMMON leftovers.
+! 2D arrays are passed as 1D flattened buffers (C++ row-major [comp][step], linear = comp*3+step),
+! and transposed element-by-element here into column-major module arrays; see comments below.
 module apex_unit_bind
   use, intrinsic :: iso_c_binding
   use apex, only: feldg, dipapx, convrt, gd2cart, itrace, fndapx, intrp, &
@@ -14,8 +15,8 @@ module apex_unit_bind
   implicit none
 contains
 
-  ! 模块的 rtd/dtr 平时由 apex_mka 赋值；单元 bind 不走 mka，
-  ! 每次入口都按同一公式重建（与模块内 241-242 行逐字一致）。
+  ! Module variables rtd/dtr are normally initialized by apex_mka; unit bindings bypass mka,
+  ! so rebuild them on every entry with the same formula (verbatim match to module lines 241-242).
   subroutine init_consts()
     rtd = 45.d0/atan(1.d0)
     dtr = 1.d0/rtd
@@ -71,7 +72,7 @@ contains
 
   subroutine t_unit_gd2cart(gdlat, glon, alt, x, y, z) &
       bind(C, name="t_unit_gd2cart")
-    ! gd2cart 把 gdlat/alt 声明为 inout（convrt iflag=1 实际不改），这里跟随。
+    ! gd2cart declares gdlat/alt as inout (convrt iflag=1 does not modify them); matched here.
     real(c_double), intent(inout) :: gdlat, alt
     real(c_double), value, intent(in) :: glon
     real(c_double), intent(out) :: x, y, z
@@ -79,10 +80,10 @@ contains
     call gd2cart(gdlat, glon, alt, x, y, z)
   end subroutine t_unit_gd2cart
 
-  ! 单步 itrace：调用方装配全部状态（y/bb/方向/步长/步数/历史），返回更新后的
-  ! 状态与 iapx。yploc/d2..d24 是 itrace 内部 SAVE，首步由 ds 现算，后续步沿用
-  ! 进程内残留——与 linapx 每步调一次的用法一致。
-  ! yapx 按一维扁平传入/传出（C++ 行优先 [comp][step]，linear = comp*3+step）。
+  ! Single-step itrace: caller packs all state (y/bb/direction/step size/step count/history)
+  ! and receives updated state and iapx. yploc/d2..d24 are internal SAVEs in itrace, computed
+  ! from ds on the first step and reused from in-process state thereafter—matching linapx's per-step calls.
+  ! yapx is passed in/out as a 1D flat array (C++ row-major [comp][step], linear = comp*3+step).
   subroutine t_unit_itrace(y_in, b_in, bb_in, sgn_in, ds_in, nstp_in, &
                            yapx_in, yp_in, y_out, yapx_out, yp_out, &
                            iapx) &
@@ -141,7 +142,7 @@ contains
     call fndapx(alt, zmag, a, alat, alon)
   end subroutine t_unit_fndapx
 
-  ! mka 建完表后整块读出（C 行优先 [lat][lon][alt]），供差分对照。
+  ! Bulk read-back of tables built by mka (C row-major [lat][lon][alt]) for differential checks.
   subroutine t_unit_read_tables(x_out, y_out, z_out, v_out, nlat, nlon, &
                                 nalt) &
       bind(C, name="t_unit_read_tables")
@@ -163,7 +164,7 @@ contains
     enddo
   end subroutine t_unit_read_tables
 
-  ! intrp 在 Fortran 建的表上做一次完整插值（含偏导与极区修正）。
+  ! Full intrp interpolation on the Fortran-built tables (including partial derivatives and polar correction).
   subroutine t_unit_intrp(glat, glon, alt, nlat, nlon, nalt, &
                           fx, fy, fz, fv, dfxdth, dfydth, dfzdth, dfvdth, &
                           dfxdln, dfydln, dfzdln, dfvdln, &
@@ -194,7 +195,7 @@ contains
                dfxdh, dfydh, dfzdh, dfvdh, ier)
   end subroutine t_unit_intrp
 
-  ! adpl：伪偶极加回。偶极几何显式传入（colat/elon_in），不依赖模块残留。
+  ! adpl: add back pseudo-dipole terms. Dipole geometry passed explicitly (colat/elon_in) without relying on module leftovers.
   subroutine t_unit_adpl(glat, glon, colat_in, elon_in, cth, sth, &
                          fx, fy, fz, fv, dfxdth, dfydth, dfzdth, dfvdth, &
                          dfxdln, dfydln, dfzdln, dfvdln) &
@@ -221,7 +222,7 @@ contains
     vp = vp_in
   end subroutine t_unit_set_vp
 
-  ! glatmx/glatmn（mka 建的极区梯度阈值）。
+  ! glatmx/glatmn (polar gradient latitude thresholds built by mka).
   subroutine t_unit_glatlim(gmx, gmn) &
       bind(C, name="t_unit_glatlim")
     real(c_double), intent(out) :: gmx, gmn

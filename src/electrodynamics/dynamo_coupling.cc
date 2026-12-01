@@ -11,8 +11,9 @@
 
 namespace tiegcm {
 
-// GeographicElectricField 的分段（TIEGCM_PHASE_TIMING=1）：装参、磁网格上的
-// DynamoEField3D（现在整域重复）、三个 mag→geo（已按 rank 分工 + Allgatherv）。
+// Phases of GeographicElectricField (TIEGCM_PHASE_TIMING=1): parameter packing,
+// DynamoEField3D on the magnetic grid (currently duplicated across full domain),
+// and three mag->geo regrids (already partitioned by rank + Allgatherv).
 PhaseProbe g_electric_probe("electric3d",
                             {"pack", "efield3d", "mag2geo", "move"});
 
@@ -95,8 +96,9 @@ void MagneticToModelLevelsInto(const DynamoRegrid& map, const DynamoRect rect,
   const int nlev = map.nlevp1;
   std::vector<double>& model = scratch->model;
   model.resize(static_cast<std::size_t>(ni) * nj * nlev);
-  // 直接读带周期列的那份磁网格三维场，只算本矩形的目的点、只回要用的那几层：
-  // 省掉「去周期列 + 整域 apply + 再抽层」的三趟搬运（20 号 §6.100）。
+  // Read the padded magnetic 3D field (with periodic column) directly, evaluate only
+  // this rectangle's destination points, and extract only the needed levels:
+  // avoids three passes of stripping the periodic column + full-domain apply + level slicing (doc 20 §6.100).
   EsmfMagToGeoRectFromPadded(*map.routes, rect.i0, rect.i1, rect.j0, rect.j1,
                              map.extra, nlev, mag3d, model);
 }
@@ -111,7 +113,7 @@ std::vector<double> MagneticToModelLevels(const DynamoRegrid& map,
 
 namespace {
 
-// 三个磁网格三维场各做一遍 mag→geo 重网格，**只算自己那块矩形**。以前这里按「每场
+// Each of the three magnetic 3D fields runs mag->geo regridding for **its own rectangle only**.
 }  // namespace
 
 std::expected<void, std::string> GeographicElectricFieldInto(
@@ -129,8 +131,10 @@ std::expected<void, std::string> GeographicElectricFieldInto(
   in.phim3d = phim3d;
   in.dt0dts = dt0dts;
   in.rcos0s = rcos0s;
-  // 只算本 rank 矩形的源行包络（拿不到包络就退回整域）。下游 mag2geo 只读
-  // 包络行 ⇒ 逐位相同，零新增通信。DynamoRect 是地理目的口径（1 起，不含极行）。
+  // Compute only the source row envelope needed by this rank's rectangle (fall back
+  // to full domain if unavailable). Downstream mag2geo only reads envelope rows
+  // => bit-identical, zero extra communication. DynamoRect uses geographic destination
+  // indices (1-based, excluding polar rows).
   if (auto rows = EsmfMagToGeoRectSourceRows(*map.routes, rect.i0, rect.i1,
                                              rect.j0, rect.j1);
       rows.has_value()) {

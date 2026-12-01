@@ -7,8 +7,8 @@
 
 namespace tiegcm {
 
-// addiag.F：由成分得到 N2、平均分子量、数密度、标高和位势。
-// 位势最底层 z(1) 取 work->z_lbc。未写入潮汐时 z_lbc 是背景 zbound。
+// addiag.F: derive N2, mean molecular weight, number density, scale height, and geopotential from composition.
+// Bottom-level geopotential z(1) takes work->z_lbc. When tides are not written, z_lbc is background zbound.
 void AddDiagnostics(const DerivedConstants& constants, const Grid& grid,
                     int time_level, int lon0, int lon1, int lat0, int lat1,
                     State* state, ThermalWorkspace* work);

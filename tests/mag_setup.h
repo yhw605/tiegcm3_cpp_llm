@@ -1,7 +1,8 @@
-// 测试共享的 magdyn 一次性装配，对应 Fortran 的 tgcm.F:91 apxparm 加
-// tgcm.F:125 magdyn。AdvanceDynamics 现在离不开它（lamdas 已经接线，
-// DynamicsStepConfig::magnetic 为空就拒绝执行），所以每个走完整动力学步的测试
-// 都要先装配一份。apxparm 在 72x144 的磁网格上要 ~0.9 秒。
+// Shared one-time magdyn setup for tests, corresponding to Fortran tgcm.F:91
+// apxparm + tgcm.F:125 magdyn. AdvanceDynamics now requires it (lamdas is wired
+// up and refuses to run when DynamicsStepConfig::magnetic is null), so every
+// test running a full dynamics step must set up an instance first. apxparm
+// takes ~0.9 s on the 72x144 magnetic grid.
 #ifndef TIEGCM_TESTS_MAG_SETUP_H_
 #define TIEGCM_TESTS_MAG_SETUP_H_
 
@@ -16,10 +17,10 @@
 
 namespace tiegcm::testing {
 
-// 一天算例的 magdyn 派生磁场。date 是年+小数年，与 Fortran 的
-// start_year+start_day/366 同口径（起始 2002 年第 81 天）。
-// dynamo=0：E=0 降级配置不算发电机，而 lamdas 用的那批派生量与 consdyn 的
-// 开关无关。
+// magdyn derived magnetic field for the one-day case. `date` is year +
+// fractional year, matching Fortran's start_year+start_day/366 (starts at day
+// 81 of 2002). dynamo=0: degraded E=0 config skips dynamo, while the derived
+// quantities used by lamdas are independent of the consdyn switch.
 inline std::expected<tiegcm::MagFieldDerived, std::string> OneDayMagField(
     const tiegcm::Grid& grid, const double date = 2002.0 + 81.0 / 366.0) {
   tiegcm::ApexFortranBackend apex;
@@ -32,9 +33,10 @@ inline std::expected<tiegcm::MagFieldDerived, std::string> OneDayMagField(
   return tiegcm::DeriveMagField(*geom);
 }
 
-// 同上，但按进程缓存：np=16 下每个 rank 都要跑一次，一个二进制里几个用例共用
-// 一份才不拖慢整套。缓存只在第一次调用时装配，之后的 grid 与 date 参数都被
-// 忽略——测试都用一天算例的那一套，这一点由调用方保证。
+// Same as above, cached per process: under np=16 every rank must run it once, so
+// sharing one instance across tests in a binary avoids slowing the suite. The
+// cache is built on the first call and subsequent grid/date arguments are
+// ignored -- callers guarantee all tests use the same one-day case setup.
 inline const std::expected<tiegcm::MagFieldDerived, std::string>&
 CachedMagField(const tiegcm::Grid& grid, const double date) {
   static const std::expected<tiegcm::MagFieldDerived, std::string> cached =

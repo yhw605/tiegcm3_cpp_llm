@@ -14,33 +14,37 @@
 
 namespace tiegcm {
 
-// minor.F 的推进核。微量物种在 Fortran 里是「一个核 + 四个物种各一份模块量」：
-// comp_<sp> 写本物种的源汇与边界（<sp>_module），minor_<sp> 只是把那些模块量
-// 连同物种常数一起交给 minor。这里保持同一形状：MinorSpeciesData 对应一个物种
-// 的模块量，AdvanceMinor 对应 minor.F:2-619 加 filter_minor（621-702）。
+// Advancement kernel from minor.F. Minor species in Fortran follow a
+// "one kernel + per-species module state" pattern: comp_<sp> writes the species'
+// sources/sinks and BCs (<sp>_module), and minor_<sp> passes those module arrays
+// and species constants to minor. We preserve the same structure: MinorSpeciesData
+// holds one species' module arrays, and AdvanceMinor corresponds to minor.F:2-619
+// plus filter_minor (621-702).
 //
-// 时间层与 Fortran 逐条一致：输入的组分、涡流扩散用的 omega 与待推进的物种都取
-// time_level（dynamics.F 传 itp），只有 omega 例外——minor 拿的是 swdot 本步写好
-// 的 itc 那一份（dynamics.F:497），与 qjoule_tn 用的 itp 不是同一层。输出写
-// output_level（itc）的晕区内列与周期列，纬度晕区不写（Fortran 也只写 lon0:lon1
-// 与四个周期列）。
+// Time levels match Fortran line-by-line: input composition, eddy-diffusion omega,
+// and the species being advanced all use time_level (itp passed from dynamics.F),
+// except omega in minor takes the itc level already written by swdot in this step
+// (dynamics.F:497), unlike qjoule_tn which uses itp. Output writes interior and
+// periodic columns at output_level (itc); latitude halos are untouched (Fortran
+// also writes only lon0:lon1 and the four periodic columns).
 
-// 一个物种的静态参数（comp_<sp>.F 模块里那几个数）。
+// Static parameters for one species (constants from the comp_<sp>.F module).
 struct MinorSpecies {
-  // 物种名只用于诊断与可读性；Fortran 把它传给 ringfilter 选重构分支，微量物种
-  // 都不是 'OPLUS'，因此一律走 kLinear。
+  // Species name is used only for diagnostics and readability; Fortran passes it
+  // to ringfilter to select the reconstruction branch, and since no minor species
+  // is 'OPLUS', all take kLinear.
   const char* name;
-  double rmx;  // 该物种的分子量 rmass_<sp>
+  double rmx;  // Species molecular weight rmass_<sp>
   double
-      alfax;  // 热扩散系数 alfa_<sp>（四个物种里只有 N2D 是 0.，见 comp_n2d.F:27）
-  std::array<double, 4> phix;  // 互扩散系数向量 phi_<sp>(4)
+      alfax;  // Thermal diffusion factor alfa_<sp> (among the four, only N2D is 0., see comp_n2d.F:27)
+  std::array<double, 4> phix;  // Mutual diffusion coefficient vector phi_<sp>(4)
 };
 
-// Fortran 的 <sp>_prod / <sp>_loss / <sp>_lbc / <sp>_ubc 四份模块数组
-//（comp_n2d.F:19-23 的分配）。prod/loss 在 Fortran 里分配时**不带**晕区，
-// 这里照做：下标 (k, i, lat)，k 从 1 到 nlevp1、i 从 lon0 到 lon1、lat 从 lat0
-// 到 lat1。lbc 的第一个下标是边界条件的三个系数 A/B/C（Fortran 的 (i,1:3,lat)），
-// 这里按 (分量, i, lat) 存放，分量 1..3。
+// Module arrays <sp>_prod / <sp>_loss / <sp>_lbc / <sp>_ubc from Fortran
+// (allocated in comp_n2d.F:19-23). prod/loss are allocated *without* halos in
+// Fortran, so we do the same: indices (k, i, lat) with k in 1..nlevp1,
+// i in lon0..lon1, lat in lat0..lat1. The first index of lbc is the three BC
+// coefficients A/B/C (Fortran (i,1:3,lat)), stored here as (component, i, lat) with component 1..3.
 struct MinorSpeciesData {
   MinorSpeciesData(const Grid& grid, int lon0, int lon1, int lat0, int lat1);
 
@@ -50,8 +54,9 @@ struct MinorSpeciesData {
   Surface ubc;
 };
 
-// minor 的一次推进所需的全部暂存。Fortran 里它们是 minor 的局部数组，形状照抄
-//（ftm1_jdif 带 ±2 晕区是因为要做周期列与经度交换，其余不带）。
+// Scratch buffers for a single minor species advance. In Fortran these are local
+// arrays in minor with identical shapes (ftm1_jdif has +-2 halos for periodic
+// columns and longitude exchange; the rest have no halos).
 struct MinorScratch {
   MinorScratch(const Grid& grid, int lon0, int lon1, int lat0, int lat1);
 
@@ -64,12 +69,12 @@ struct MinorScratch {
     step_cache_ready = false;
   }
 
-  Field<3> ftm1_jdif;    // minor.F:106-107，含经度与纬度晕区
+  Field<3> ftm1_jdif;    // minor.F:106-107, with longitude and latitude halos
   Field<3> ftm1_smooth;  // minor.F:103-104
-  Field<3> f_out;        // 解出的 itc 层，含晕区形状，写回 State 时用内部列
-  Field<3> f_tm1_out;    // 时间平滑后的 n-1 层
+  Field<3> f_out;        // Solved itc level, halo-shaped; written back to State on interior columns
+  Field<3> f_tm1_out;    // Time-smoothed n-1 level
 
-  // 同一步内四个微量物种（N2D/N4S/NO/AR）共用的中性场与求逆产物（按纬度片平坦存储）。
+  // Neutral fields and inversion products shared across the four minor species (N2D/N4S/NO/AR) within a step (flat per-latitude storage).
   bool use_step_cache = false;
   bool step_cache_ready = false;
   int cache_nlat = 0;
@@ -80,29 +85,30 @@ struct MinorScratch {
       c_eddyr, c_dfactor;
 };
 
-// 推进一个物种所需的外部信息。环滤波与晕区交换都由编排层注入——minor 自己不许
-// 碰 MPI（14 号文档 §1.1）。
+// External context required to advance one species. Ring filtering and halo
+// exchanges are injected by the driver—minor itself must not touch MPI (doc 14 §1.1).
 struct MinorEnvironment {
   const DerivedConstants* constants;
   const Grid* grid;
   const Domain* domain;
   int ntask_lon = 1;
   int ntask_lat = 1;
-  // filter_minor 要的整圈经度收集，与 dt/duv/oplus 用的是同一个回调机制，
-  // 这里传 order 3、kLinear。
+  // Global longitude gather required by filter_minor, using the same callback
+  // mechanism as dt/duv/oplus; called here with order 3 and kLinear.
   GlobalRingFilter filter;
-  // lbc.F:525-593 的 bndcmp 矩阵（init_lbc 里算一次，此后是常量）。
+  // bndcmp matrix from lbc.F:525-593 (computed once in init_lbc, constant thereafter).
   SpeciesBoundary boundary;
-  // minor.F:20 的 `use fields_module,only: tlbc`——**上一时刻**的下边界温度，
-  // 界面温度 tni(lev0) 就取它。C++ 里它住在 ThermalWorkspace（由 ReadSource 填、
-  // 由 dt 在每步末轮转），所以这里是一个指针而不是拷贝。
+  // `use fields_module,only: tlbc` from minor.F:20 — lower-boundary temperature
+  // at the **previous** step, used for interface temperature tni(lev0). In C++
+  // this lives in ThermalWorkspace (populated by ReadSource and rotated by dt at
+  // the end of each step), so it is passed as a pointer rather than a copy.
   const Surface* tlbc = nullptr;
-  // 年积日 1..366（Fortran iday）：eddy_dif>0 时涡扩散背景按日查表。
+  // Day of year 1..366 (Fortran iday): when eddy_dif > 0, eddy diffusion background is table-interpolated by day.
   int day;
 };
 
-// 推进 `state` 里的那个物种场：fcomp 是物种本身（Fortran 的 n2d/n4s/no/ar），
-// fcomp_nm 是它的 n-1 层（fields.F 的 *_nm）。两者都读 itp、写 itc。
+// Advance the species field in `state`: fcomp is the species itself (n2d/n4s/no/ar
+// in Fortran), and fcomp_nm is its n-1 level (*_nm in fields.F). Both read itp and write itc.
 void AdvanceMinor(const MinorEnvironment& env, const MinorSpecies& species,
                   const MinorSpeciesData& data, MinorScratch* scratch,
                   Field<4>* fcomp, Field<4>* fcomp_nm, State* state);

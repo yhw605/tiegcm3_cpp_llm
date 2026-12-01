@@ -1,38 +1,44 @@
 cmake_minimum_required(VERSION 3.30)
 
-# C 只为带 MPI-IO 的 NetCDF：它的 CMake 包会再找 MPI 的 C 组件。
-# Fortran 为 apex 过渡后端（cpp/fortran）。最终阶段 apex 改 C++ 后可去掉。
+# C is only needed for NetCDF with MPI-IO: its CMake package looks for the MPI C component.
+# Fortran is for the apex transitional backend (cpp/fortran); can be removed once apex moves to C++.
 project(tiegcm_cpp LANGUAGES CXX C Fortran)
 
-# conda 激活脚本把 Fortran 编译器放在 $FC。project() 前设好，供 enable 时使用。
+# The conda activation script sets $FC to the Fortran compiler; pick it up before project() enables Fortran.
 if(DEFINED ENV{FC} AND NOT CMAKE_Fortran_COMPILER)
   set(CMAKE_Fortran_COMPILER "$ENV{FC}")
 endif()
 
-# ../tiegcm/src 下的原版 Fortran 模型不参与本构建、也不修改。apex 用的是
-# cpp/fortran/apex.F90 那份 C++ 侧自己的拷贝（差异只有磁场系数注入口，见该文件头）。
+# Original Fortran model under ../tiegcm/src does not participate in this build
+# and is not modified. apex uses C++'s own copy at cpp/fortran/apex.F90 (only
+# differs by a magnetic coefficient injection hook; see its file header).
 
-# 默认 IGRF 世代：官方 IAGA V-MOD 系数文件原样 pin 在仓库里（本次为 IGRF-14，取自
-# https://wdc.kugi.kyoto-u.ac.jp/igrf/coef/igrf14coeffs.txt）。electrodynamics 拿它
-# 作 ApexFortranBackend 的默认系数来源，测试与 magnetic.igrf_coeffs 可以覆盖。
+# Default IGRF generation: official IAGA V-MOD coefficient file pinned verbatim
+# in the repo (currently IGRF-14, from https://wdc.kugi.kyoto-u.ac.jp/igrf/coef/igrf14coeffs.txt).
+# electrodynamics uses it as the default coefficient source for ApexFortranBackend;
+# tests and magnetic.igrf_coeffs can override it.
 set(TIEGCM_IGRF_COEFFS_FILE "${CMAKE_SOURCE_DIR}/data/igrf/igrf14coeffs.txt")
 
-# 在已激活的 conda 环境 cpp23 里配置：
+# Configure inside the activated cpp23 conda environment:
 #   cmake -S cpp -B cpp/build -G Ninja
 #   cmake --build cpp/build
-# 计时与效率比较要另开一套目录，别复用日常那套：
+# For timing and performance comparisons, use a separate build directory instead
+# of reusing the daily dev build:
 #   cmake -G Ninja -S cpp -B cpp/build-o2 -DCMAKE_BUILD_TYPE=RelWithDebInfo
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# 构建类型不许留空。留空就是 GCC 默认的 -O0，而同一份代码 -O0 与 -O2 的绝对计时差
-# 10.6 倍（20 号文档 §6.10）——「这一趟花了多少秒」「比 Fortran 快还是慢」这类话
-# 只有写优化级别才有意义，而 `test_temperature` 那组 1e-12 的绝对基线同样要有个
-# 记录时的档位可指。默认给 Debug：`-g -O0`，与历史上「没写类型」的实际级别相同，
-# 只是把它写明，不改任何数值。
-# 实测（2026-10-15）：RelWithDebInfo 下 196 项全绿，绝对基线一位不动，整套从 90.6
-# 秒降到 34.2 秒——所以基线本身与优化级别无关，但计时结论必须带级别。
+# Do not leave build type empty: empty defaults to GCC's -O0, and -O0 vs -O2
+# differ by 10.6x in absolute timing on the same code (doc 20, sec 6.10).
+# Statements like "took X seconds" or "faster/slower than Fortran" are only
+# meaningful with an explicit optimization level, and the 1e-12 absolute baselines
+# in `test_temperature` also need a documented build level. Default to Debug
+# (`-g -O0`), matching the historical unconfigured level while making it explicit
+# without altering any numerical values.
+# Measured (2026-10-15): all 196 items pass under RelWithDebInfo with bit-exact
+# absolute baselines, and total runtime drops from 90.6 s to 34.2 s -- so
+# baselines are independent of optimization level, while timings must state it.
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING
     "空值等于 -O0。日常开发用 Debug；计时与效率结论请用 RelWithDebInfo 的独立目录"
@@ -42,18 +48,22 @@ if(NOT CMAKE_BUILD_TYPE)
     "cmake -G Ninja -S cpp -B cpp/build-o2 -DCMAKE_BUILD_TYPE=RelWithDebInfo")
 endif()
 
-# 性能构建（RelWithDebInfo）统一加 AVX2 向量化：-mavx2 让自动向量化从 16 字节
-# 翻到 32 字节（-fopt-info 确认多处 32-byte vectors）；-mno-fma 保持融合语义与
-# 基线一致（不引入 FMA 融合选择）；-fno-math-errno 让 sqrt/log/exp 这类调用可被
-# 向量化（否则 libm 调用挡住循环向量化，magpres 已实测）。三项都不改算术，只改
-# 执行宽度/调用约定；门限是 6e-8 相对（一步门），实测 73+11+14 全绿、背靠背 A/B
-# 方向一致（20 号文档 §6.185）。目标机是 Cascade Lake（AVX2+FMA+AVX512），换机器
-# 若无 AVX2，把这三项从下面这行删掉即可。
+# Performance builds (RelWithDebInfo) enable AVX2 vectorization uniformly:
+# -mavx2 doubles auto-vectorization width from 16 to 32 bytes (confirmed by
+# -fopt-info showing 32-byte vectors in many loops); -mno-fma keeps contraction
+# semantics consistent with baseline (no FMA contraction choices introduced);
+# -fno-math-errno allows sqrt/log/exp calls to be vectorized (otherwise libm
+# calls block loop vectorization, verified on magpres). None of these three
+# alter arithmetic, only execution width/calling convention; 1-step gate threshold
+# is 6e-8 relative, and 73+11+14 all pass with consistent back-to-back A/B
+# direction (doc 20, sec 6.185). Target host is Cascade Lake (AVX2+FMA+AVX512);
+# remove these three flags below if running on a host without AVX2.
 if(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
   add_compile_options(-mavx2 -mno-fma -fno-math-errno)
-  # LTO：跨编译单元内联。实测同窗口 24 步 loop 11.6–12.0 对 12.0–12.6（−3~5%），
-  # 77+12 门全绿（20 号 §6.198）。PGO 在这份代码上是负收益（§6.197），不要一起开。
-  # -pg 的 profiling 构建（build-prof）必须 -DTIEGCM_LTO=OFF，否则 gprof 拿不到调用图。
+  # LTO: cross-TU inlining. Measured on the same window: 24-step loop 11.6-12.0 s
+  # vs 12.0-12.6 s (-3~5%), 77+12 gates all green (doc 20, sec 6.198). PGO hurts
+  # performance on this codebase (sec 6.197); do not enable it alongside LTO.
+  # Profiling builds with -pg (build-prof) must pass -DTIEGCM_LTO=OFF, or gprof loses call graphs.
   option(TIEGCM_LTO "RelWithDebInfo 构建设 -flto（生产用；profiling 构建请关）" ON)
   if(TIEGCM_LTO)
     add_compile_options(-flto=auto)
@@ -71,16 +81,18 @@ else()
 endif()
 
 find_package(MPI REQUIRED)
-# FFTW3 双精度实数变换（laplacian 的谱分析/合成）。本机 MKL 2026.1 的 DFTI
-# 在 compute 之后堆损坏（见 21 号文档），DFTI 在此环境不可用，改走 FFTW。
+# FFTW3 double-precision real transforms (spectral analysis/synthesis in laplacian).
+# Local MKL 2026.1 DFTI corrupts the heap after compute (see doc 21); DFTI is
+# unusable in this environment, so FFTW is used instead.
 find_library(TIEGCM_FFTW fftw3 REQUIRED)
-# conda-forge 当前是 Eigen 5。版本文件按主版本判断兼容性，不能写成 find_package(Eigen3 3.4)。
+# conda-forge currently provides Eigen 5. Its version file checks major-version
+# compatibility, so do not write find_package(Eigen3 3.4).
 find_package(Eigen3 REQUIRED CONFIG)
 find_package(netCDF REQUIRED CONFIG)
 
 find_package(jsoncpp REQUIRED CONFIG)
-# Google Test：所有单元测试（含从 check_* 迁移过来的对照测试）都用它。
-# conda-forge 的 gtest 提供 GTestConfig.cmake，用 CONFIG 模式。
+# Google Test: used by all unit tests (including comparison tests migrated from check_*).
+# conda-forge gtest ships GTestConfig.cmake, so use CONFIG mode.
 find_package(GTest REQUIRED CONFIG)
 if(TARGET JsonCpp::JsonCpp)
   set(TIEGCM_JSONCPP JsonCpp::JsonCpp)
@@ -90,7 +102,7 @@ else()
   message(FATAL_ERROR "jsoncpp was found, but neither JsonCpp::JsonCpp nor jsoncpp_lib exists.")
 endif()
 
-# Intel MKL CMake 包要求在 find_package 之前指定接口。GCC 使用 LP64 与 sequential。
+# Intel MKL CMake package requires specifying the interface before find_package. GCC uses LP64 and sequential.
 set(MKL_ARCH intel64)
 set(MKL_LINK dynamic)
 set(MKL_INTERFACE lp64)

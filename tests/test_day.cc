@@ -1,13 +1,13 @@
-// 整日 2880 步对拍：E=0 降级配置从 day 81 00:00 跑到 day 82 00:00，与 Fortran
-// 同配置的 24 小时基准逐帧比。基准文件是 runs/oneday/prim_6h_noE.nc（0/6/12/18/24 h
-// 五帧，float64）与 sech_3h_noE.nc（3..24 h 八帧，float32）。
+// Full-day 2880-step comparison: degraded E=0 configuration run from day 81 00:00 to day 82 00:00,
+// compared frame-by-frame against Fortran's 24-hour baseline with the same config. Baseline files are
+// runs/oneday/prim_6h_noE.nc (5 frames at 0/6/12/18/24 h, float64) and sech_3h_noE.nc (8 frames at 3..24 h, float32).
 //
-// 这条用例挂 integration：它是一次完整的模型运行，不是在默认轮里反复跑的回归。
-// CTest 的 600 秒级别上根本装不下它，运行方式见 20 号文档 §7：
+// This test is tagged integration: it is a full model run, not a regression run repeatedly in the default suite.
+// It does not fit in CTest's 600 s tier; see Doc 20 §7 for how to run:
 //   ctest --test-dir cpp/build-o2 -L integration
-// Debug 构建（-O0）跑完要几个小时，所以没有 __OPTIMIZE__ 时直接 SKIP；串行入口
-// （np=1 的那批 gtest_discover_tests 条目）也 SKIP——整日对拍固定 16 进程，与
-// Fortran 基准的 16 进程一致。
+// Debug builds (-O0) take hours to finish, so SKIP when __OPTIMIZE__ is not defined; serial entries
+// (the np=1 gtest_discover_tests items) also SKIP — full-day comparison is fixed at 16 processes, matching
+// the 16 processes of the Fortran baseline.
 #include <gtest/gtest.h>
 #include <json/json.h>
 #include <mpi.h>
@@ -100,12 +100,12 @@ struct Gate {
   double value;
 };
 
-// 2026-10-18 按 §6.30 台账收紧（20 号 §6.31）。主历史是 float64：
-// 实测相对差 ≤1e-14 的场用 1e-9；OP/NE 实测 4.6e-11/1.2e-10，用 1e-8。
-// UN/VN 的相对差被近零点放大，继续用 abs/peak，界 1e-12（实测 5e-14/8e-14）。
-// 次历史是 float32：实测为 0 的场用 1e-6（约十个 ulp）；N2 实测 1.9e-9 用 1e-7；
-// N4S 实测 3.6e-12 用 1e-8；NE 实测 1.2e-7（一格 ulp）用 1e-5。
-// UN/VN/WN 的 abs/peak 已经只有 3–6 倍余量，不再收。
+// 2026-10-18 tightened per §6.30 ledger (Doc 20 §6.31). Primary history is float64:
+// fields with measured relative diff <=1e-14 use 1e-9; OP/NE measured 4.6e-11/1.2e-10, use 1e-8.
+// Relative diff of UN/VN is amplified by near-zero points, so keep abs/peak with bound 1e-12 (measured 5e-14/8e-14).
+// Secondary history is float32: fields measured at 0 use 1e-6 (~10 ulp); N2 measured 1.9e-9 uses 1e-7;
+// N4S measured 3.6e-12 uses 1e-8; NE measured 1.2e-7 (one ulp cell) uses 1e-5.
+// UN/VN/WN abs/peak already have only 3-6x margin, do not tighten further.
 const Gate kPrimary[] = {
     {"TN", GateKind::kRelative, 1.0e-9},
     {"UN", GateKind::kAbsoluteOverPeak, 1.0e-12},
@@ -123,12 +123,12 @@ const Gate kPrimary[] = {
     {"AR", GateKind::kRelative, 1.0e-9},
 };
 
-// 2026-10-26：整日次历史的 abs/peak 不能比 float32 的 1 个 ULP 更紧。
-// UN 在 18 h 的 k=39,j=23,i=0 上两侧主历史双精度只差 1.21e-10（相对
-// 2.5e-14），但两个值正好跨在 float32 中点两侧，次历史翻了 1 ULP；
-// 峰值 1.62e4 时 1 ULP/peak = 3.0e-8，旧门 1e-8 必然误报。4.6e6 个点里
-// 出现一次这种平局是期望值 ~1。UN/VN 取 2^-23（一个 float32 epsilon）；
-// WN 的 2e-7 已在这之上。
+// 2026-10-26: full-day secondary history abs/peak cannot be tighter than 1 float32 ULP.
+// For UN at 18 h (k=39,j=23,i=0), primary double precision on both sides differs by only 1.21e-10 (rel
+// 2.5e-14), but the two values straddle a float32 midpoint so secondary flips by 1 ULP;
+// at peak 1.62e4, 1 ULP/peak = 3.0e-8, so the old 1e-8 gate would inevitably false-trigger. Across 4.6e6
+// points, seeing one such tie has expectation ~1. UN/VN use 2^-23 (one float32 epsilon);
+// WN's 2e-7 is already above that.
 constexpr double kFloatUlpOverPeak = 1.1920929e-7;
 const Gate kSecondary[] = {
     {"TN", GateKind::kRelative, 1.0e-6},
@@ -181,7 +181,7 @@ Stats CompareFrames(const std::vector<double>& ours,
   return out;
 }
 
-// rank 0 读两个文件、逐变量比；返回 false 表示结构不符（帧数或 mtime）。
+// rank 0 reads both files and compares variable-by-variable; returns false on structural mismatch (frame count or mtime).
 bool CompareHistory(const std::filesystem::path& ours_path,
                     const std::filesystem::path& reference_path,
                     const Gate* gates, std::size_t gate_count,
@@ -222,7 +222,7 @@ bool CompareHistory(const std::filesystem::path& ours_path,
       return false;
     }
   }
-  // 坐标也要与参考逐位一致：lev/ilev 曾经都被写成 Zpmid，场值全对而文件头错。
+  // Coordinates must also match reference bitwise: lev/ilev were both written as Zpmid once, giving right fields with wrong headers.
   for (const char* coord : {"lon", "lat", "lev", "ilev"}) {
     auto a = ReadDoubleVariable(ours, coord);
     auto b = ReadDoubleVariable(reference, coord);
@@ -269,11 +269,11 @@ bool CompareHistory(const std::filesystem::path& ours_path,
   return true;
 }
 
-// cons.F 的 p0、grav、gask。柱质量用静力关系 dm = dp/g，p = p0*exp(-Z)。
+// p0, grav, gask from cons.F. Column mass uses hydrostatic relation dm = dp/g, p = p0*exp(-Z).
 constexpr double kP0 = 5.0e-4;
 constexpr double kGrav = 870.0;
 constexpr double kGask = 8.314e7;
-// 方案里整日柱积分的验收（20 号 §7，WP5/WP6）。实测约 1e-16，见 §6.31。
+// Full-day column integral acceptance from plan (Doc 20 §7, WP5/WP6). Measured ~1e-16, see §6.31.
 constexpr double kColumnRelative = 1.0e-10;
 
 struct ColumnIntegrals {
@@ -287,10 +287,11 @@ struct ColumnIntegrals {
   int skipped = 0;
 };
 
-// 对一帧做面积加权柱积分。垂直只加界面之间的 nlev 层（文件里多出来的顶层
-// 是界面之上的点，TN 等在那里放哨兵）。N2 取 1-O2-O1-HE，所以四者之和以及
-// mass 是 Δp/g 的全球和，与预报量无关；能分开两边的是 O2/O1/HE、焓和动能。
-// 焓的比热是质量加权：双原子 7/2、单原子 5/2，单位 erg/g/K。
+// Compute area-weighted column integrals for one frame. Vertically sum only the nlev layers between interfaces
+// (the extra top layer in the file is above the interface, where TN etc. hold sentinels). N2 is taken as
+// 1-O2-O1-HE, so the sum of all four and mass are global sums of Δp/g independent of prognostic fields;
+// what separates the two sides are O2/O1/HE, enthalpy, and kinetic energy.
+// Specific heat of enthalpy is mass-weighted: diatomic 7/2, monatomic 5/2, in erg/g/K.
 ColumnIntegrals IntegrateFrame(
     const std::vector<double>& o2, const std::vector<double>& o1,
     const std::vector<double>& he, const std::vector<double>& tn,
@@ -359,8 +360,8 @@ void ExpectColumnClose(const char* name, double ours, double reference,
       << name << " 柱积分相对差 " << relative << " 超过 " << kColumnRelative;
 }
 
-// 读一帧主历史（time 是最外维）并与参考比七个柱积分。lev 的长度是层数加一，
-// 最上面那一层不进积分。
+// Read one frame of primary history (time is outermost dim) and compare seven column integrals against reference.
+// lev length is nlev + 1; the topmost layer does not enter the integral.
 bool CompareColumnIntegrals(const std::filesystem::path& ours_path,
                             const std::filesystem::path& reference_path,
                             std::ofstream* ledger, std::string* error) {
@@ -440,9 +441,9 @@ bool CompareColumnIntegrals(const std::filesystem::path& ours_path,
 }
 
 TEST(ColumnIntegral, UniformMixtureMatchesThePressureColumn) {
-  // 两层、单柱、均匀混合比。期望值是独立算出来的字面量，不是用被测函数回代。
-  // zibot=0、dlev=1、lat=0、dlat=dlon=2.5°，O2/O1/HE = 0.2/0.3/0.1，T=200，
-  // U=300、V=400。顶层（k=2）灌哨兵，积分不得读它。
+  // Two layers, single column, uniform mixing ratios. Expected values are independently computed literals, not
+  // back-substituted from the function under test. zibot=0, dlev=1, lat=0, dlat=dlon=2.5 deg,
+  // O2/O1/HE = 0.2/0.3/0.1, T=200, U=300, V=400. Top layer (k=2) filled with sentinels; integral must not read it.
   constexpr int kNlevFile = 3;
   constexpr int kNlev = 2;
   std::vector<double> o2(kNlevFile, 0.2);
@@ -537,15 +538,15 @@ TEST(DayRunTest, FullDayMatchesTheFortranFrames) {
   MPI_Barrier(MPI_COMM_WORLD);
 }
 
-// 不重跑 2880 步，只复核已经落在 scratch 里的那一份整日主历史。
-// 默认不设这两个环境变量，用例跳过，不进内循环。
+// Without rerunning 2880 steps, re-verify the full-day primary history already sitting in scratch.
+// By default these two env vars are unset so the test skips without entering the loop.
 TEST(DayRunTest, RecordedDayColumnIntegrals) {
   const char* ours_env = std::getenv("TIEGCM_DAY_PRIM");
   const char* ref_env = std::getenv("TIEGCM_DAY_REF");
   int rank = 0;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-  // 0 号秩读文件要一两秒。先让所有秩走到同一条路上，再决定跳过，
-  // 否则别的秩会提前进入下一条含集合通信的用例。
+  // rank 0 takes a second or two to read the files. Let all ranks follow the same path before deciding to
+  // skip, otherwise other ranks advance prematurely into the next test containing collective communication.
   if (ours_env != nullptr && ref_env != nullptr && rank == 0) {
     std::string error;
     EXPECT_TRUE(CompareColumnIntegrals(ours_env, ref_env, nullptr, &error))

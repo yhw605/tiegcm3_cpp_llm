@@ -8,15 +8,16 @@
 namespace tiegcm {
 namespace {
 
-// elden.F:54 的最小电子密度。qinite 换了 al 的那组值之后本可以不要它，但
-// Fortran 仍然留着（elden.F:194-196 的注释），照搬。
+// Minimum electron density from elden.F:54. After qinite switched to al's values
+// this could have been dropped, but Fortran keeps it (comment at elden.F:194-196),
+// so mirror it verbatim.
 constexpr double kNeLimit = 100.0;
 
-// elden.F:86-88（Wu 2024-01）：O+ 的数密度下限，防止冬季极区 Z≈10 附近 N+
-// 爆炸。
+// Lower bound on O+ number density from elden.F:86-88 (Wu 2024-01) to prevent N+
+// blow-up near Z~10 in the winter polar region.
 constexpr double kMinO1Cm3 = 1.0e6;
 
-// elden.F:201 的根下限：保证求解器出问题也不会给出负的 Ne。
+// Root floor from elden.F:201: ensures negative Ne is never returned even if the solver fails.
 constexpr double kMinRoot = 1.0;
 
 }  // namespace
@@ -34,8 +35,9 @@ ElectronDensityResult EldenColumn(const DerivedConstants& constants,
   out.electrons.assign(count, 0.0);
   out.root.assign(count, 0.0);
 
-  // elden.F:48-52 的局部量。Fortran 只填 k=lev0:lev1-1，顶层留空——所以下面所有
-  // 循环的上界都是 nlev-1，而 electrons 的顶层是用两根外推出来的。
+  // Local quantities from elden.F:48-52. Fortran fills only k=lev0:lev1-1 and leaves
+  // the top level unset -- hence all loops below stop at nlev-1, and the top level
+  // of electrons is extrapolated from two roots.
   static thread_local std::vector<double> a, b, c, d, e, fg, h, a0, a1, a2, a3,
       a4;
   for (auto* v : {&a, &b, &c, &d, &e, &fg, &h, &a0, &a1, &a2, &a3, &a4}) {
@@ -55,15 +57,15 @@ ElectronDensityResult EldenColumn(const DerivedConstants& constants,
       const double o1_cm3 =
           std::max(o1 * constants.RmassInvO1() * xnmbar, kMinO1Cm3);
 
-      // N+（elden.F:89-91）
+      // N+ (elden.F:89-91)
       out.nplus[here] = (0.5 * (in.qnp[here] + in.qnp[next]) +
                          kRk10 * in.op[here] * in.n2d[here] * xnmbar *
                              constants.RmassInvN2d()) /
                         ((kRk6 + kRk7) * o2_cm3 + kRk8 * o1_cm3);
 
-      // 四次方程的系数 a..h（elden.F:95-132）。注意 rk1/rk2/rk3/beta9/ra1..ra3
-      // 是 (k,i) 的化学率，q* 是 qrj+qinite 累加出来的光电离率，两个相邻层的
-      // 平均（.5*(q(k)+q(k+1))）是 Fortran 原样。
+      // Quartic coefficients a..h (elden.F:95-132). Note rk1/rk2/rk3/beta9/ra1..ra3
+      // are chemical rates at (k,i), while q* are photoionization rates accumulated from
+      // qrj+qinite; the midpoint average (.5*(q(k)+q(k+1))) matches Fortran verbatim.
       a[here] = 0.5 * (in.qnop[here] + in.qnop[next]) +
                 xnmbar * (in.rk2[here] * in.op_upd[here] * n2 *
                               constants.RmassInvN2() +
@@ -85,7 +87,7 @@ ElectronDensityResult EldenColumn(const DerivedConstants& constants,
       fg[here] = in.op_upd[here] + out.nplus[here];
       h[here] = xnmbar * kRk9 * o2 * constants.RmassInvO2();
 
-      // a0..a4（elden.F:139-161）
+      // a0..a4 (elden.F:139-161)
       a0[here] = -e[here] * c[here] * (a[here] + b[here] + d[here]);
       a1[here] =
           -(in.ra1[here] * (e[here] * (c[here] * fg[here] + b[here]) +
@@ -116,8 +118,8 @@ ElectronDensityResult EldenColumn(const DerivedConstants& constants,
       if (out.root[here] < kMinRoot) {
         out.root[here] = kMinRoot;
       }
-      // N2+、O2+、NO+（elden.F:203-212）。分母里的 e+ra3*Ne 与 c+ra2*Ne 是
-      // 各自的损失频率，写成同一个中间量避免三处重算。
+      // N2+, O2+, NO+ (elden.F:203-212). Denominators e+ra3*Ne and c+ra2*Ne are
+      // their respective loss frequencies, factored into locals to avoid recomputing.
       const double ne = out.root[here];
       const double n2p_denom = e[here] + in.ra3[here] * ne;
       const double o2p_denom = c[here] + in.ra2[here] * ne;
@@ -130,8 +132,9 @@ ElectronDensityResult EldenColumn(const DerivedConstants& constants,
     }
   }
 
-  // 电子密度：内部用相邻两层根的几何平均，上下界用比值外推（elden.F:226-240），
-  // 与 lamdas 的 lamda1 半层→全层是同一套写法。
+  // Electron density: geometric mean of adjacent-level roots in the interior, and
+  // ratio extrapolation at bottom/top boundaries (elden.F:226-240), matching how
+  // lamdas maps lamda1 from half-levels to full-levels.
   for (int i = 0; i < in.nlon; ++i) {
     for (int k = 0; k < in.nlev - 2; ++k) {
       const std::size_t at = in.Idx(k + 1, i);
@@ -171,7 +174,7 @@ void SolveElectronDensity(const DerivedConstants& constants, const Grid& grid,
   root_col.resize(static_cast<std::size_t>(nlev));
   double* __restrict__ p_root = root_col.data();
 
-  // 直接从 State/ThermalWorkspace 的连续列计算，零搬运、零每步分配。
+  // Compute directly from contiguous columns in State/ThermalWorkspace: zero copies, zero per-step allocations.
   for (int j = lat0; j <= lat1; ++j) {
     for (int i = lon0; i <= lon1; ++i) {
       const double* __restrict__ p_xnm =

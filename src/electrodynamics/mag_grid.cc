@@ -6,9 +6,9 @@
 namespace tiegcm {
 namespace {
 
-// cons.F 的 consdyn 常数。pi_dyn 用 cons.F 的字面量。
+// consdyn constants from cons.F. pi_dyn uses the literal from cons.F.
 constexpr double kPiDyn = 3.14159265358979312;
-constexpr double kRe = 6.37122e8;  // cm，地球半径
+constexpr double kRe = 6.37122e8;  // cm, Earth radius
 constexpr double kH0 = 9.0e6;      // cm
 constexpr double kR0 = kRe + kH0;  // 6.46122e8 cm
 constexpr double kR1 = 1.06e7;     // cm
@@ -28,13 +28,13 @@ MagneticGrid MagneticGrid::FromGrid(const Grid& grid) {
   const double dlatm = kPiDyn / (m.nmlat - 1.0);
   const double dlonm = 2.0 * kPiDyn / m.nmlon;
 
-  // theta0(j) 均匀，j 从 0（Fortran 的 1）。
+  // theta0(j) uniform, j 0-based (1-based in Fortran).
   std::vector<double> theta0(m.nmlat);
   for (int j = 0; j < m.nmlat; ++j) {
     theta0[j] = -kPiDyn / 2.0 + j * dlatm;
   }
 
-  // 极点直接取 theta0，rcos0s=1。
+  // At the poles, use theta0 directly and rcos0s=1.
   m.ylatm[0] = theta0[0];
   m.ylatm[m.nmlat - 1] = theta0[m.nmlat - 1];
   m.rcos0s[0] = 1.0;
@@ -56,10 +56,11 @@ MagneticGrid MagneticGrid::FromGrid(const Grid& grid) {
     m.ylonm[i] = -kPiDyn + i * dlonm;
   }
 
-  // consdyn 的 table(:,2)（cons.F:488-515）。consdyn 用 pi=4*atan(1)（与 kPiDyn
-  // 同为该 double）。table(i,1)=(i-1)*dtheta；table(i,2) 由 7 次 Newton 迭代解出，
-  // 逐字照抄 Fortran 表达式（t=tan(x)、g=sqrt(r1/r0*t+t^(2+2alfa)/(1+t²)^alfa)、
-  // T=tan((i-1)dtheta)、x←x-(g-T)*2g/D）。91 项，索引 0..90 ↔ Fortran 1..91。
+  // table(:,2) from consdyn (cons.F:488-515). consdyn uses pi=4*atan(1) (same
+  // double as kPiDyn). table(i,1)=(i-1)*dtheta; table(i,2) is solved by 7
+  // Newton iterations using verbatim Fortran expressions
+  // (t=tan(x), g=sqrt(r1/r0*t+t^(2+2alfa)/(1+t^2)^alfa),
+  // T=tan((i-1)dtheta), x<-x-(g-T)*2g/D). 91 entries, indices 0..90 <-> Fortran 1..91.
   const double kPi = 4.0 * std::atan(1.0);
   const double dtheta = kPi / (2.0 * 90.0);
   m.table2.assign(91, 0.0);

@@ -14,7 +14,7 @@ constexpr double kFacP2e = 3.204e-9;
 constexpr double kConvert = 3.1211e8;
 constexpr double kAlfac = 0.1;
 constexpr double kAlfad = 0.5;
-// aurora.F:479-482。pi_cusp 是字面量，不是 cons 的 pi。
+// aurora.F:479-482. pi_cusp is a literal, not pi from cons.
 constexpr double kS5 = 0.08726646;
 constexpr double kS20 = 0.34906585;
 constexpr double kPiCusp = 3.1415927;
@@ -28,9 +28,9 @@ constexpr double kESp = 1.0e-20;
 constexpr double kFlxSp = kESp / 1.602e-6;
 constexpr double kAlfa30 = 40.0;
 constexpr double kE30 = 0.05;
-// aurora.F:482。10° 的截断字面量，不是再算一遍 pi/18。
+// aurora.F:482. Truncated literal for 10 deg, rather than recomputing pi/18.
 constexpr double kS10 = 0.174532925;
-// cion 的 P(4,8)，Fortran RESHAPE 按列排：P(1:4, ii) 是一组。
+// cion P(4,8); Fortran RESHAPE is column-major, so P(1:4, ii) is one group.
 constexpr double kCionP[8][4] = {
     {3.49979e-1, -6.18200e-2, -4.08124e-2, 1.65414e-2},
     {5.85425e-1, -5.00793e-2, 5.69309e-2, -4.02491e-3},
@@ -160,8 +160,9 @@ std::array<double, 2> AuroraCriticalDegrees(const AuroraOval& oval,
                                             const bool gamera,
                                             const double aurllb_n_deg,
                                             const double aurllb_s_deg) {
-  // colath.F 先算度、再存弧度；nchist.F 写出时再乘 rtd。这里照走一圈，
-  // 不写成代数等价的「度 + 15」，否则最后一位会差 1 ULP。
+  // colath.F computes in degrees then stores radians; nchist.F multiplies by rtd
+  // on output. Follow the same round-trip instead of algebraically equivalent
+  // `deg + 15` to avoid a 1-ULP difference in the last bit.
   constexpr double kRtd = 180.0 / kPi;
   const auto written = [](double crit1_rad, double crit2_rad) {
     return std::array<double, 2>{crit1_rad * (180.0 / kPi),
@@ -301,8 +302,9 @@ void ApplyAurora(const DerivedConstants& constants, const Grid& grid,
       col_i.drizl =
           dtheta > 0.0 ? std::exp(-std::pow(dtheta / oval.h0, 2)) : 1.0;
       work->qteaur(i, lat) = -7.0e8 * aurspread;
-      // diags.F mkdiag_*：CUSP/DRIZZLE 乘柱能量，ALFA/NFLUX/EFLUX 原样。
-      // 30° 以下不算电离，这五张面仍然每个纬度都写。eflux 等 GAMERA 覆盖后再写。
+      // diags.F mkdiag_*: CUSP/DRIZZLE multiply by column energy; ALFA/NFLUX/EFLUX
+      // are unchanged. Below 30 deg ionization is skipped, yet all five surfaces
+      // are still written at every latitude. Defer eflux until after GAMERA override.
       work->cusp(i, lat) = col_i.cusp * oval.ec;
       if (forcing.amie && forcing.amie_ekvg != nullptr &&
           forcing.amie_efxg != nullptr) {
@@ -332,7 +334,7 @@ void ApplyAurora(const DerivedConstants& constants, const Grid& grid,
             std::exp(-std::pow((clat - oval.rrad[ihem]) / halfwidth, 2.0)) /
             (kFacP2e * col_i.alfa2);
       }
-      // aurora.F:632-635。零会把电离炸掉，所以下限是 0.01。eflux 跟着改。
+      // aurora.F:632-635. Zero blows up ionization, so clamp at 0.01; update eflux accordingly.
       if (forcing.gamera && forcing.gamera_geng != nullptr &&
           forcing.gamera_gflx != nullptr) {
         const std::size_t slot =
@@ -346,7 +348,7 @@ void ApplyAurora(const DerivedConstants& constants, const Grid& grid,
       work->alfa(i, lat) = col_i.alfa;
       work->nflux(i, lat) = col_i.flux;
 
-      // aurora.F:638-671。AMIE 用 aurbound 与 dlon_aur，否则用 alon 与 colat。
+      // aurora.F:638-671. AMIE uses aurbound and dlon_aur; otherwise use alon and colat.
       if (forcing.saps && forcing.saps_table != nullptr) {
         const double skp = forcing.kp < 1.0e35 ? forcing.kp : 0.0;
         if (skp >= 0.0 && skp <= 9.0) {
@@ -395,7 +397,7 @@ void ApplyAurora(const DerivedConstants& constants, const Grid& grid,
       }
     }
 
-    // aurora.F:700-717。30° 以下不算电离，qteaur 已经写过。
+    // aurora.F:700-717. Skip ionization below 30 deg; qteaur has already been written.
     if (std::abs(grid.Glat(lat)) * kDtr < kPi / 6.0) {
       continue;
     }
@@ -422,7 +424,7 @@ void ApplyAurora(const DerivedConstants& constants, const Grid& grid,
           si[static_cast<std::size_t>(m)] =
               p0ez[static_cast<std::size_t>(m)] / energy;
         }
-        // cion 的第三个实参四次都是 alfa1（aurora.F:824-827）。
+        // All four cion calls pass alfa1 as the third argument (aurora.F:824-827).
         if (forcing.use_cion) {
           Cion(si, ion, col_i.alfa);
         } else {

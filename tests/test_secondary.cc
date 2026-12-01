@@ -1,6 +1,8 @@
-// 写次历史：注册表（名字→轴/单位/长名/来源）、两个现算诊断（WN、TEC）的列式
-// 重述、float32 与属性、哨兵透传、「已知但没有生产者就不定义」、以及多帧追加。
-// 依赖 config.json 与源历史（只为拿网格与请求表）；缺数据时跳过。
+// Secondary history writer tests: registry (name -> axis/units/long_name/source),
+// column-wise restatements for two on-the-fly diagnostics (WN, TEC), float32 and
+// attributes, sentinel pass-through, "known but without producer -> not defined",
+// and multi-frame appending.
+// Depends on config.json and source history (only for grid and request list); skips if missing.
 #include <gtest/gtest.h>
 #include <mpi.h>
 #include <netcdf.h>
@@ -61,7 +63,7 @@ std::string AttributeText(const NetcdfFile& file, const std::string& name,
     return {};
   }
   std::string text(length, '\0');
-  // nc_get_att_text 不补终止符，也不保证右对齐——按属性长度读满再收尾。
+  // nc_get_att_text does not null-terminate or guarantee right-trimming -- read full length then trim.
   if (nc_get_att_text(file.Id(), var_id, attr, text.data()) != NC_NOERR) {
     return {};
   }
@@ -71,7 +73,7 @@ std::string AttributeText(const NetcdfFile& file, const std::string& name,
   return text;
 }
 
-// 变量的类型与各轴维度名。第二轴的名字就是要判的「lev 还是 ilev」。
+// Variable type and axis dimension names. The second axis name determines "lev vs ilev".
 struct VarShape {
   nc_type type = NC_NAT;
   std::vector<std::string> dims;
@@ -130,7 +132,7 @@ class SecondaryWriteTest : public ::testing::Test {
     state_ = std::make_unique<tiegcm::State>(input_.grid, domain_->Lon0(),
                                              domain_->Lon1(), domain_->Lat0(),
                                              domain_->Lat1());
-    // ZG 不在 State 里（它是 ThermalWorkspace 的逐纬暂存），测试自备一份同形状的。
+    // ZG is not in State (it is per-latitude scratch in ThermalWorkspace); test provides one of the same shape.
     zg_ = std::make_unique<tiegcm::Field<3>>(
         std::array<int, 3>{1, domain_->Lon0() - 2, domain_->Lat0() - 2},
         std::array<int, 3>{input_.grid.Nlevp1(), domain_->Lon1() + 2,
@@ -148,12 +150,12 @@ class SecondaryWriteTest : public ::testing::Test {
     }
   }
 
-  // 解析廓线全部取二进制精确的数：写出是 float32，任何末位舍入都会让「逐位
-  // 相等」这条断言变成运气测试。
-  //   z(k,i,j)     = 100 + 4k + 0.5k² + 0.25i + 0.125j  → 层间距 4.5+k，与 i、j 无关
-  //   omega(k,i)   = 1 + 0.25k + 0.125i
-  //   ne(k,i,j)    = 2 + 0.5k + 0.125i + 0.0625j
-  //   一般场       = offset + k + 0.25i + 0.125j
+  // All analytical profiles use binary-exact values: output is float32, so any ULP
+  // rounding would turn "bitwise equal" assertions into a test of luck.
+  //   z(k,i,j)      = 100 + 4k + 0.5k^2 + 0.25i + 0.125j -> spacing 4.5+k, independent of i, j
+  //   omega(k,i)    = 1 + 0.25k + 0.125i
+  //   ne(k,i,j)     = 2 + 0.5k + 0.125i + 0.0625j
+  //   generic field = offset + k + 0.25i + 0.125j
   static double ZValue(int k, int i, int j) {
     return 100.0 + 4.0 * k + 0.5 * k * k + 0.25 * i + 0.125 * j;
   }
@@ -195,7 +197,7 @@ class SecondaryWriteTest : public ::testing::Test {
     }
   }
 
-  // 文件第 i 列（1 基）= 模型列 i+2（PutSlab 的 start[3]=lon0-3）。
+  // File column i (1-based) = model column i+2 (PutSlab start[3]=lon0-3).
   static int FileToModelLon(int i) { return i + 2; }
 
   std::expected<void, std::string> Write(const std::vector<std::string>& names,
@@ -209,7 +211,7 @@ class SecondaryWriteTest : public ::testing::Test {
                                        sources, level, new_series);
   }
 
-  // 读文件第 record 帧、第 level 层的整张 (lat,lon) 面；level=0 表示二维量。
+  // Read the full (lat,lon) plane at record and level; level=0 denotes a 2D variable.
   std::vector<double> ReadPlane(const NetcdfFile& file, const std::string& name,
                                 std::size_t record, int level) const {
     const int nlat = input_.grid.Nlat();
@@ -232,7 +234,7 @@ class SecondaryWriteTest : public ::testing::Test {
     return *values;
   }
 
-  // 整张面逐点比对；want(k,i_file,j_file) 用模型下标写，偏移只在这一处发生。
+  // Pointwise check across the plane; want(k,i_file,j_file) uses model indices with offset applied only here.
   bool PlaneMatches(const std::vector<double>& values, double offset, int k,
                     std::string* detail) const {
     const int nlat = input_.grid.Nlat();
@@ -268,9 +270,10 @@ class SecondaryWriteTest : public ::testing::Test {
   tiegcm::ModelTime when_{1, 0, 0, 30};
 };
 
-// 注册表必须覆盖 JSON 请求的每一名；六个强制名只在缺位时补、不重复。
-// Fortran 的 addfld 认不出的名字是静默丢弃（addfld.F:187-195），所以这条只能
-// 在解析侧立，不能指望写出方报错。
+// Registry must cover every name requested by JSON; the six mandatory names are appended
+// only when missing and never duplicated.
+// Fortran addfld silently drops unrecognized names (addfld.F:187-195), so this check
+// must happen at parse time rather than expecting the writer to error.
 TEST_F(SecondaryWriteTest, RequestedNamesAreAllKnownAndMandatoryOnesAppend) {
   std::vector<std::string> missing;
   for (const auto& name : input_.secondary.fields) {
@@ -359,7 +362,7 @@ TEST_F(SecondaryWriteTest, On2AndElectricUseTheFortranScaling) {
   const int nlon = input_.grid.Nlon();
   const std::size_t index =
       static_cast<std::size_t>(j - 1) * nlon + static_cast<std::size_t>(i - 3);
-  // 文件经度 i_file = 模型经度 - 2（PutSlab 的 lon_start = lon0-3，lon0 从 3 起）。
+  // File longitude i_file = model longitude - 2 (PutSlab lon_start = lon0-3, lon0 starts at 3).
   bool local_ok = ratio.size() > index && ex.size() > index &&
                   std::abs(ratio[index] - 2.0) < 1.0e-6 &&
                   std::abs(ex[index] - 2.0) < 1.0e-6;
@@ -419,10 +422,11 @@ TEST_F(SecondaryWriteTest, UnknownNameIsWarnedAndSkipped) {
   AllRanksExpect(VariableId(file, "TOTALLY_BOGUS") < 0,
                  "拼错的名字不应该被定义进文件", __LINE__);
 }
-// ZMAG 是六个强制名之一，但全树只有 pdynamo 写它。dynamo=0 时 Fortran 把它登记
-// 进 fsechist、data 却永不 associated，于是 def_fsech 不把这个变量放进文件——
-// 实测 sech_3h_noE.nc 里确实没有 ZMAG。「已知但没有生产者」与「拼错」的区别只
-// 在注册表认不认：前者静默跳过，后者建文件时警告一次再跳过。
+// ZMAG is one of the six mandatory names, but only pdynamo writes it across the tree.
+// When dynamo=0, Fortran registers it in fsechist with data never associated, so def_fsech
+// omits it from the file -- confirmed absent in sech_3h_noE.nc. The only difference between
+// "known without producer" and "typo" is registry lookup: the former skips silently, while
+// the latter warns once at file creation and skips.
 TEST_F(SecondaryWriteTest, KnownNameWithoutAProducerIsNotDefined) {
   auto ok = Write({"ZMAG"}, state_->itc, true, nullptr);
   AllRanksExpect(
@@ -442,8 +446,8 @@ TEST_F(SecondaryWriteTest, KnownNameWithoutAProducerIsNotDefined) {
                  "ZMAG 被定义进了文件，或 time 维长度不是 1", __LINE__);
 }
 
-// 预报量是 float32、四轴、属性用 diags.F/参考文件那一份，且 NE 挂在 ilev 上而
-// TN 挂在 lev 上。两轴长度相同（nlevp1），所以「挂错轴」只有维度名判得出来。
+// Prognostics are float32, 4-axis, using diags.F/reference attributes, with NE on ilev
+// and TN on lev. Both axes have length nlevp1, so wrong axis assignment is only caught by dim name.
 TEST_F(SecondaryWriteTest, PrognosticsCarryTheirOwnAxisAndAttributes) {
   Fill4(state_->tn, state_->itc, 0.0);
   Fill4(state_->ne, state_->itc, 10.0);
@@ -480,8 +484,9 @@ TEST_F(SecondaryWriteTest, PrognosticsCarryTheirOwnAxisAndAttributes) {
       detail = "属性不是那一份：" + tn_units + "/" + tn_long + "/" + ne_units;
     }
   }
-  // lev 是层中点、ilev 是界面。两者必须各自对应 Zpmid/Zpint，差值 dlev/2；
-  // 这一条是整日对比文件头时补的：早先两条坐标都被写成了 Zpmid，场值却全对。
+  // lev is layer midpoint and ilev is interface; they must correspond to Zpmid and Zpint
+  // respectively, differing by dlev/2. Added when comparing headers across a full-day run:
+  // earlier both coordinates were written as Zpmid while all field values matched.
   if (local_ok) {
     const int nlev = input_.grid.Nlevp1();
     const auto lev = ReadDoubleVariable(file, "lev");
@@ -506,7 +511,7 @@ TEST_F(SecondaryWriteTest, PrognosticsCarryTheirOwnAxisAndAttributes) {
   AllRanksExpect(local_ok, detail, __LINE__);
 }
 
-// 层号形参决定落进文件的是哪一层：两帧各写一层，读回来各对各的。
+// The time-level parameter selects which level lands in the file: write two frames for different levels and verify each.
 TEST_F(SecondaryWriteTest, TimeLevelArgumentDecidesWhatLandsInTheFile) {
   Fill4(state_->tn, state_->itp, 0.0);
   Fill4(state_->tn, state_->itc, 8.0);
@@ -525,8 +530,8 @@ TEST_F(SecondaryWriteTest, TimeLevelArgumentDecidesWhatLandsInTheFile) {
   const int nlev = input_.grid.Nlevp1();
   bool local_ok = true;
   std::string detail;
-  // 第 0 帧必须是 itc 那份（offset 8.0），第 1 帧必须是 itp 那份（offset 0.0）。
-  // 少写一帧、层号被忽略、追加覆盖旧帧三种错法都在这里响。
+  // Frame 0 must be itc (offset 8.0), frame 1 must be itp (offset 0.0).
+  // Missing a frame, ignoring level index, or overwriting old frames on append all fail here.
   for (std::pair<std::size_t, double> frame :
        {std::pair<std::size_t, double>{0, 8.0}, {1, 0.0}}) {
     for (int k : {1, nlev}) {
@@ -544,10 +549,11 @@ TEST_F(SecondaryWriteTest, TimeLevelArgumentDecidesWhatLandsInTheFile) {
   AllRanksExpect(local_ok, "层号或经度映射不对：" + detail, __LINE__);
 }
 
-// 顶层的 1e36 由内核放（dt/duv/settei 在 lev1 写 spval），写出层只负责照原样
-// 落盘。这一条判的就是「透传」：夹具把 lev1 摆成哨兵，文件里必须还是它，而且
-// 必须是 float32 装得下的那个数（9.9999996e35，不是字面 1e36——20 号 §6.22 的
-// dtype 坑在这里同样咬人，所以判据是「按 float32 往返后相等」而不是 == 1e36）。
+// Top-level 1e36 is placed by kernels (dt/duv/settei write spval at lev1), and the
+// writer simply persists it as-is. This tests pass-through: fixture sets lev1 to the
+// sentinel, and the file must retain it as the float32-representable value (9.9999996e35,
+// not literal 1e36 -- the dtype pitfall from doc 20 sec 6.22 bites here too, so compare
+// "equal after float32 round-trip" rather than == 1e36).
 TEST_F(SecondaryWriteTest, SentinelAtTheTopIsPassedThrough) {
   Fill4(state_->tn, state_->itc, 0.0);
   const int nlev = input_.grid.Nlevp1();
@@ -591,12 +597,12 @@ TEST_F(SecondaryWriteTest, SentinelAtTheTopIsPassedThrough) {
   AllRanksExpect(local_ok, "哨兵没有透传：" + detail, __LINE__);
 }
 
-// WN 的列式独立重述（diags.F:1169-1208）。z 取二次廓线，于是
-//   pzps(1)    = (z2-z1)/dlev            = 5.5/dlev        （单侧那支）
-//   pzps(中间) = (z(k+1)-z(k-1))/(2dlev) = (4+k)/dlev
-//   pzps(lev1) = pzps(lev1-1)            = (3+lev1)/dlev
-// OMEGA 的顶层同样取 lev1-1。三支给出三个互不相同的数，所以「全程中心差分」
-// 「顶层照抄 lev1」「顶层给 0」三种写法都会当场响。
+// Independent column-wise restatement of WN (diags.F:1169-1208). With quadratic z profile:
+//   pzps(1)        = (z2-z1)/dlev            = 5.5/dlev      (one-sided branch)
+//   pzps(interior) = (z(k+1)-z(k-1))/(2dlev) = (4+k)/dlev
+//   pzps(lev1)     = pzps(lev1-1)            = (3+lev1)/dlev
+// OMEGA at the top level also takes lev1-1. Three distinct values catch "central difference
+// everywhere", "copy lev1 verbatim at top", and "zero at top".
 TEST_F(SecondaryWriteTest, VerticalWindMatchesTheRestatedColumnFormula) {
   FillColumnProfiles(state_->itc);
   auto ok = Write({"WN"}, state_->itc, true, nullptr);
@@ -627,10 +633,10 @@ TEST_F(SecondaryWriteTest, VerticalWindMatchesTheRestatedColumnFormula) {
       detail = "读不到第 " + std::to_string(k) + " 层";
       break;
     }
-    const int kp = k >= nlev ? nlev - 1 : k;  // OMEGA 的顶层取 lev1-1
+    const int kp = k >= nlev ? nlev - 1 : k;  // OMEGA top level takes lev1-1
     const double pzps = k == 1
-                            ? 5.5 / dlev          // 底层的单侧差分
-                            : (4.0 + kp) / dlev;  // 顶层这一支就是 lev1-1 那支
+                            ? 5.5 / dlev          // one-sided difference at bottom
+                            : (4.0 + kp) / dlev;  // top branch uses lev1-1
     for (int j = 1; j <= nlat; ++j) {
       for (int i = 1; i <= nlon; ++i) {
         const int model_i = FileToModelLon(i);
@@ -652,11 +658,11 @@ TEST_F(SecondaryWriteTest, VerticalWindMatchesTheRestatedColumnFormula) {
   AllRanksExpect(local_ok, "WN 与重述不符：" + detail, __LINE__);
 }
 
-// TEC 是整柱积分 Σ_{k=1}^{lev1-1} (z(k+1)-z(k))·ne(k)，二维量、挂在 (lat,lon) 上。
-// 上面那份 z 与 ne 让求和能手算：记 base=ne 的与 k 无关那部分、n=lev1-1，
-//   Σ (4.5+k)(base+0.5k) = 4.5n·base + 2.25·n(n+1)/2 + base·n(n+1)/2
-//                          + 0.5·n(n+1)(2n+1)/6
-// 这条把「少加最后一层」「把 ne 也按界面平均」「漏掉 Δz 直接用 z」三种写法分开。
+// TEC is column integral sum_{k=1}^{lev1-1} (z(k+1)-z(k))*ne(k), a 2D quantity on (lat,lon).
+// With z and ne above, the sum evaluates in closed form: let base = k-independent part of ne, n = lev1-1,
+//   sum (4.5+k)(base+0.5k) = 4.5n*base + 2.25*n(n+1)/2 + base*n(n+1)/2
+//                            + 0.5*n(n+1)(2n+1)/6
+// Distinguishes "missing top interval", "averaging ne to interfaces too", and "omitting delta-z and using z directly".
 TEST_F(SecondaryWriteTest, TotalElectronContentIsTheRestatedColumnIntegral) {
   FillColumnProfiles(state_->itc);
   auto ok = Write({"TEC"}, state_->itc, true, nullptr);
@@ -703,9 +709,9 @@ TEST_F(SecondaryWriteTest, TotalElectronContentIsTheRestatedColumnIntegral) {
   AllRanksExpect(local_ok, "TEC 与重述不符：" + detail, __LINE__);
 }
 
-// N2 取自 State 里没有时间维的那一份、ZG 取自调用方给的那一份；zg 为空时 ZG
-// 不定义（与 ZMAG 同一条口径），而 N2 照常写。两场的值只差一个 offset，所以
-// 「两个名字接到同一个来源」这种错也能当场响。
+// N2 comes from the timeless array in State, and ZG from the caller-supplied pointer;
+// when zg is null, ZG is not defined (same rule as ZMAG), while N2 is still written.
+// Their values differ by an offset so wiring both names to the same source fails immediately.
 TEST_F(SecondaryWriteTest,
        LevelFieldsWithoutATimeDimensionComeFromTheirArrays) {
   Fill3(state_->n2, 4.0);
@@ -770,8 +776,9 @@ TEST_F(SecondaryWriteTest,
   AllRanksExpect(local_ok, "三维量的落点不对：" + detail, __LINE__);
 }
 
-// 追加一帧不许动旧帧；序列里没有的名字要当场拒绝——帧号向文件自己问，写出方不
-// 持有跨调用计数（与主历史同一条规矩）。
+// Appending a frame must preserve earlier frames; names absent from the series must be
+// rejected immediately -- frame count is queried from the file itself, and the writer
+// holds no cross-call counter (same rule as primary history).
 TEST_F(SecondaryWriteTest, AppendKeepsEarlierFramesAndRefusesMissingVariables) {
   Fill4(state_->tn, state_->itp, 0.0);
   Fill4(state_->tn, state_->itc, 8.0);
@@ -815,8 +822,9 @@ TEST_F(SecondaryWriteTest, AppendKeepsEarlierFramesAndRefusesMissingVariables) {
   }
   AllRanksExpect(local_ok, "追加语义不对：" + detail, __LINE__);
 
-  // mtime 每帧都要写：追加分支曾经漏掉它，文件里第 1 帧的四个分量全是
-  // NetCDF 的 fill 值。两帧给不同的时刻，才能分辨「写对了帧号」与「只写了 0」。
+  // mtime must be written on every frame: the append branch once missed it, leaving all four
+  // components of frame 1 as NetCDF fill values. Different timestamps distinguish "right frame
+  // index" from "only wrote zeros".
   auto mtime = ReadIntVariable(file, "mtime");
   bool mtime_ok = mtime.has_value() && mtime->size() == 8;
   if (mtime_ok) {
@@ -867,7 +875,7 @@ TEST_F(SecondaryWriteTest, WritesClockMetadata) {
   EXPECT_DOUBLE_EQ((*time)[0], 30.0);
   EXPECT_EQ((*year)[0], 2002);
   EXPECT_EQ((*day)[0], 1);
-  EXPECT_EQ((*iter)[0], 2881);  // when_ 是 day 1 00:00:30，从 day 0 起算
+  EXPECT_EQ((*iter)[0], 2881);  // when_ is day 1 00:00:30, counted from day 0
   EXPECT_NEAR((*ut)[0], 30.0 / 3600.0, 1e-12);
   int step_var = 0;
   int step = 0;
@@ -998,7 +1006,7 @@ TEST_F(SecondaryWriteTest, SecondFrameDefinesStepDiagnosticsAndProvenance) {
         NC_NOERR);
     EXPECT_EQ(source, "/tmp/source.nc (initial)");
   }
-  // 第三帧不再重进 define：这时才第一次有数据的诊断仍然被拒绝。
+  // Third frame does not re-enter define mode: diagnostics getting data for the first time now are still rejected.
   const std::vector<std::string> late = {"TN", "QJOULE", "SIGMA_PED"};
   auto third = tiegcm::WriteSecondaryFrame(
       output_, input_.grid, *domain_, ntask_lon_, ntask_lat_,
@@ -1006,8 +1014,8 @@ TEST_F(SecondaryWriteTest, SecondFrameDefinesStepDiagnosticsAndProvenance) {
   EXPECT_FALSE(third.has_value());
 }
 
-// pdynamo 把 PHIM2D 写成 (mlat, mlon)，ED1 写成 imlev 上的前 nmlev-1 层，
-// 顶层留 spval（mlevtop = nmlev-1）。值取 float32 能精确表示的数。
+// pdynamo writes PHIM2D as (mlat, mlon) and ED1 on the first nmlev-1 levels of imlev,
+// leaving spval at the top level (mlevtop = nmlev-1). Values are exact in float32.
 TEST_F(SecondaryWriteTest, MagneticPotentialAndElectricAreWritten) {
   const int nmlonp1 = input_.grid.Nmlonp1();
   const int nmlat = input_.grid.Nmlat();
@@ -1097,14 +1105,14 @@ TEST_F(SecondaryWriteTest, MagneticCurrentsUseMlevAndDropTheExtension) {
   }
 }
 
-// dyndiag 四个名（SIGMA1/SIGMA2/QAMIE1/QWIND1）：注册表认得，但只有 amie
-// active 算过才写（Fortran 的 iamie>0 门）。E=0（dyndiag=false）时一个都不
-// 定义，与 def_fsech 的“data 未 associated 就跳过”同口径；开开关并给生产者
-// 后，SIGMA1/2 照 state.ped/hall 写（顶层 spval），QAMIE1/QWIND1 照 slabs 写
-// （顶层是柱积分），且四个都没有 long_name/units 属性（addfld 传空）。
+// Four dyndiag names (SIGMA1/SIGMA2/QAMIE1/QWIND1): known in registry, but only written
+// when amie is active and computed (Fortran iamie>0 gate). When E=0 (dyndiag=false), none
+// are defined, matching def_fsech's "skip if data not associated"; once enabled with
+// producers, SIGMA1/2 mirror state.ped/hall (top level spval) and QAMIE1/QWIND1 mirror
+// slabs (top level is column integral), and none carry long_name/units attributes (empty in addfld).
 TEST_F(SecondaryWriteTest, DyndiagNamesGateOnAmieComputation) {
   const int nlev = input_.grid.Nlevp1();
-  // 门控关（E=0）：四个名都不该进文件。
+  // Gate closed (E=0): none of the four names should appear in the file.
   {
     auto ok = Write({"SIGMA1", "SIGMA2", "QAMIE1", "QWIND1"}, state_->itc,
                     true, nullptr);
@@ -1124,7 +1132,7 @@ TEST_F(SecondaryWriteTest, DyndiagNamesGateOnAmieComputation) {
                      __LINE__);
     }
   }
-  // 门控开：slabs 填常数，state.ped/hall 填偏移场，写出并核值。
+  // Gate open: fill slabs with constants and state.ped/hall with offset fields, write and verify.
   Fill3(state_->ped, 100.0);
   Fill3(state_->hall, 200.0);
   tiegcm::Field<3> qamie(
@@ -1158,7 +1166,7 @@ TEST_F(SecondaryWriteTest, DyndiagNamesGateOnAmieComputation) {
     AllRanksExpect(false, file.Error(), __LINE__);
     return;
   }
-  // 类型都是 float（缺省 sech_nbyte=4）；四个都没有 long_name 属性。
+  // All float (default sech_nbyte=4); none have long_name attribute.
   for (const char* name : {"SIGMA1", "SIGMA2", "QAMIE1", "QWIND1"}) {
     const auto shape = VariableShape(file, name);
     const std::vector<std::string> want = {"time", "lev", "lat", "lon"};
@@ -1179,7 +1187,7 @@ TEST_F(SecondaryWriteTest, DyndiagNamesGateOnAmieComputation) {
                      __LINE__);
     }
   }
-  // SIGMA1 某层是 ped 的值，顶层是 spval；QAMIE1 顶层是 slabs 的顶层值。
+  // SIGMA1 level k equals ped and top level is spval; QAMIE1 top level equals slab top level.
   const int k = 2;
   const int i = domain_->ReadLon0();
   const int j = domain_->Lat0();
@@ -1201,10 +1209,10 @@ TEST_F(SecondaryWriteTest, DyndiagNamesGateOnAmieComputation) {
   AllRanksExpect(local_ok, "dyndiag 面的值/顶层不对", __LINE__);
 }
 
-// amieoutput 九个名与上面四个名同门：无 amie 时不定义，有生产者时写出。
-// QJOULE 复用已有的同名项（qji_tn），不另测。
+// Nine amieoutput names share the same gate as the four above: undefined without amie,
+// written when producers exist. QJOULE reuses the existing entry (qji_tn) and is not re-tested.
 TEST_F(SecondaryWriteTest, AmiePassThroughNamesGateOnAmieComputation) {
-  // TIEPOT/TIEEKV/TIEEFX（磁）与 POTG/EKVG/EFXG（地理）：无 amie 时不定义。
+  // TIEPOT/TIEEKV/TIEEFX (magnetic) and POTG/EKVG/EFXG (geographic): undefined without amie.
   {
     auto ok = Write({"TIEPOT", "TIEEKV", "TIEEFX", "POTG", "EKVG", "EFXG"},
                     state_->itc, true, nullptr);
@@ -1224,8 +1232,8 @@ TEST_F(SecondaryWriteTest, AmiePassThroughNamesGateOnAmieComputation) {
       AllRanksExpect(local_ok, "无 amie 时直通名被定义进了文件", __LINE__);
     }
   }
-  // 有生产者：磁 37×97（此合成网格的 nmlonp1×nmlat）与地理 nlon×nlat，
-  // 值按下标可反查（磁 (i-1)+(j-1)*nmlonp1，地理 l+(f)*nlonp1 行+1）。
+  // With producers: magnetic 37x97 (nmlonp1 x nmlat for this synthetic grid) and geographic
+  // nlon x nlat; values encode indices ((i-1)+(j-1)*nmlonp1 for magnetic, row+1 for geographic).
   const int nmlonp1 = input_.grid.Nmlonp1();
   const int nmlat = input_.grid.Nmlat();
   const int nlon = input_.grid.Nlon();
@@ -1260,7 +1268,7 @@ TEST_F(SecondaryWriteTest, AmiePassThroughNamesGateOnAmieComputation) {
     AllRanksExpect(false, file.Error(), __LINE__);
     return;
   }
-  // 磁：(m lat, m lon) 维，值对位（二维量用显式 start/count 读）。
+  // Magnetic: (mlat, mlon) dimensions, matching values (2D field read with explicit start/count).
   {
     const auto shape = VariableShape(file, "TIEPOT");
     const std::vector<std::string> want = {"time", "mlat", "mlon"};
@@ -1281,7 +1289,7 @@ TEST_F(SecondaryWriteTest, AmiePassThroughNamesGateOnAmieComputation) {
       AllRanksExpect(local_ok, "TIEPOT 值不对", __LINE__);
     }
   }
-  // 地理：行+1（跳过南晕区行 0）。
+  // Geographic: row+1 (skip south halo row 0).
   {
     const std::vector<size_t> start = {0, 0, 0};
     const std::vector<size_t> count = {1, static_cast<size_t>(nlat),
@@ -1296,7 +1304,7 @@ TEST_F(SecondaryWriteTest, AmiePassThroughNamesGateOnAmieComputation) {
       const int j = domain_->Lat0();
       const std::size_t index = static_cast<std::size_t>(j - 1) * nlon +
                                 static_cast<std::size_t>(i - 3);
-      // potg 0-based [j][i-3] = 2000 + j*100 + (i-3)，其中 j 是 1-based 纬。
+      // potg 0-based [j][i-3] = 2000 + j*100 + (i-3), where j is 1-based latitude.
       const double want = 2000.0 + j * 100.0 + (i - 3);
       bool local_ok = got->size() > index &&
                       std::abs((*got)[index] - want) < 1.0e-3;
@@ -1372,7 +1380,7 @@ TEST_F(SecondaryWriteTest, AmieOutputNamesGateOnAmieComputation) {
     AllRanksExpect(false, file.Error(), __LINE__);
     return;
   }
-  // 九个名全是 float、无属性（addfld 传空），值是填的常数。
+  // All nine are float without attributes (empty in addfld), with filled constant values.
   const char* names[] = {"PEDERSEN", "HALL", "QWIND", "QAMIE", "FWIND",
                          "FAMIE",    "WORK", "WTOT",  "QJH_TOT"};
   const double wants[] = {1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 12.5};

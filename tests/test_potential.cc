@@ -1,8 +1,10 @@
-// 验证 pdynamo 电位方程直接解 (PotentialSolver / EigenSparseLU)。
-// 方法：制造解 (MMS)——给定已知光滑 φ 与严格对角占优的 9 点模板，用与求解器
-// 完全相同的邻居映射算出右端项 rhs=A·φ，再解回，应逐点恢复 φ（仅舍入误差）。
-// 另检验：带状(zonal)问题的经度周期一致性、北极 Dirichlet 精确、phi_full 南北
-// 镜像对称、rhs=0 时 M-矩阵的离散极值原理（解被北极边界值界定）。
+// Verify direct solver for pdynamo potential equation (PotentialSolver / EigenSparseLU).
+// Method: Manufactured Solution (MMS) -- given a known smooth phi and a strictly diagonally
+// dominant 9-point stencil, compute rhs=A*phi using the exact same neighbor mapping as the
+// solver, then solve back and verify pointwise recovery of phi (up to roundoff).
+// Also tests: longitudinal periodic consistency for zonal problems, exact north-pole Dirichlet,
+// N-S mirror symmetry of phi_full, and discrete maximum principle for M-matrices when rhs=0
+// (solution bounded by north-pole boundary values).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -19,27 +21,27 @@ namespace {
 
 using tiegcm::testing::kPi;
 
-// 与 potential_solver.cc 相同的槽位邻居偏移。
+// Stencil slot neighbor offsets, matching potential_solver.cc.
 constexpr int kDi[9] = {+1, +1, 0, -1, -1, -1, 0, +1, 0};
 constexpr int kDj[9] = {0, +1, +1, +1, 0, -1, -1, -1, 0};
 
 int Wrap(int i, int n) { return ((i % n) + n) % n; }
 
-// 已知光滑解：经度整数波数（周期），纬度任意。
+// Known smooth solution: integer zonal wavenumbers (periodic), arbitrary in latitude.
 double KnownPhi(int i, int j, int nmlon, int nmlat0) {
   const double x = 2.0 * kPi * i / nmlon;
-  const double t = static_cast<double>(j) / (nmlat0 - 1);  // 0 赤道 → 1 北极
+  const double t = static_cast<double>(j) / (nmlat0 - 1);  // 0 equator -> 1 north pole
   return 5.0 + 1.7 * std::sin(2.0 * x) * std::cos(0.5 * kPi * t) +
          0.9 * std::cos(3.0 * x) * (0.2 + 0.8 * t * t) +
          0.4 * std::sin(x) * std::sin(2.0 * kPi * t);
 }
 
-// 严格对角占优 M-矩阵模板（各槽位/各点互异），赤道行 SW/S/SE 置 0。
+// Strictly diagonally dominant M-matrix stencil (varying across slots and points), SW/S/SE zeroed at equator row.
 void FillDominantStencil(tiegcm::PotentialSystem& s) {
   for (int j = 0; j < s.nmlat0; ++j) {
     for (int i = 0; i < s.nmlon; ++i) {
       const std::size_t base = (static_cast<std::size_t>(j) * s.nmlon + i) * 9;
-      if (j == s.nmlat0 - 1) {  // 极行会被 Dirichlet 覆盖，随便填
+      if (j == s.nmlat0 - 1) {  // pole row overwritten by Dirichlet; fill arbitrary values
         for (int k = 0; k < 9; ++k) s.cofum[base + k] = 0.0;
         s.cofum[base + 8] = 1.0;
         continue;
@@ -54,19 +56,19 @@ void FillDominantStencil(tiegcm::PotentialSystem& s) {
         s.cofum[base + slot] = c;
         sum += c;
       }
-      s.cofum[base + 8] = -sum - 2.0;  // 中心，严格占优
+      s.cofum[base + 8] = -sum - 2.0;  // center, strictly dominant
     }
   }
 }
 
-// 用与求解器一致的映射，由已知 φ 反算 rhs（内点行）。
+// Compute rhs on interior rows from known phi using the exact solver neighbor mapping.
 void FillRhsFromPhi(const tiegcm::PotentialSystem& s,
                     const std::vector<double>& phi, std::vector<double>& rhs) {
   for (int j = 0; j < s.nmlat0; ++j) {
     for (int i = 0; i < s.nmlon; ++i) {
       const std::size_t idx = static_cast<std::size_t>(j) * s.nmlon + i;
       if (j == s.nmlat0 - 1) {
-        rhs[idx] = 0.0;  // 极行由 pole_phi 覆盖
+        rhs[idx] = 0.0;  // pole row overwritten by pole_phi
         continue;
       }
       double acc = 0.0;
@@ -109,7 +111,7 @@ tiegcm::PotentialSystem MakeMmsSystem(int nmlon, int nmlat0) {
   return s;
 }
 
-// 带状(zonal)占优模板与场：只依赖 j，验证经度周期回绕的一致性。
+// Zonal dominant stencil and field depending only on j to verify longitudinal periodic wrap consistency.
 tiegcm::PotentialSystem MakeZonalSystem(int nmlon, int nmlat0,
                                         std::vector<double>* phi_out) {
   auto zonal = [&](int j) {
@@ -139,10 +141,10 @@ tiegcm::PotentialSystem MakeZonalSystem(int nmlon, int nmlat0,
       double sum = ce + ce + cn;
       if (j > 0) {
         const double cs = 1.0 + 0.1 * j;
-        s.cofum[base + 6] = cs;  // S（内点）
+        s.cofum[base + 6] = cs;  // S (interior)
         sum += cs;
       }
-      s.cofum[base + 8] = -sum - 1.5;  // 中心，严格占优
+      s.cofum[base + 8] = -sum - 1.5;  // center, strictly dominant
     }
   }
   phi_out->assign(static_cast<std::size_t>(nmlon) * nmlat0, 0.0);
@@ -156,7 +158,7 @@ tiegcm::PotentialSystem MakeZonalSystem(int nmlon, int nmlat0,
 
 }  // namespace
 
-// MMS：解回的 φ 应逐点恢复已知场（相对舍入）。
+// MMS: solved phi must recover the known field pointwise (relative to roundoff).
 class PotentialMmsTest : public ::testing::TestWithParam<std::pair<int, int>> {};
 
 TEST_P(PotentialMmsTest, RecoversManufacturedSolution) {
@@ -219,7 +221,7 @@ INSTANTIATE_TEST_SUITE_P(Grids, PotentialMmsTest,
                          ::testing::Values(std::pair{8, 5}, std::pair{16, 9},
                                            std::pair{80, 49}));
 
-// 带状问题：rhs/模板与经度无关 → 解必与经度无关（验证周期回绕一致）。
+// Zonal problem: rhs/stencil independent of longitude -> solution must be independent of longitude (verifies periodic wrap consistency).
 TEST(PotentialZonal, SolutionIsIndependentOfLongitude) {
   const int nmlon = 80, nmlat0 = 49;
   std::vector<double> zonal_field;
@@ -248,8 +250,8 @@ TEST(PotentialZonal, SolutionIsIndependentOfLongitude) {
       << std::format("带状 MMS 恢复失败 max|Δφ|={:.3e}", maxabs);
 }
 
-// 物理合理性：rhs=0、5点对称 Laplacian（赤道折叠 S→N）、北极 Dirichlet 偶极型，
-// 解应有限、非平凡，且被北极边界值界定（M-矩阵离散极值原理）。
+// Physical sanity: rhs=0, 5-point symmetric Laplacian (S folded into N at equator), dipole-like north-pole Dirichlet;
+// solution must be finite, non-trivial, and bounded by north-pole boundary values (discrete maximum principle for M-matrices).
 TEST(PotentialMaxPrinciple, SolutionBoundedByNorthBoundaryValues) {
   const int nmlon = 80, nmlat0 = 49;
   tiegcm::PotentialSystem s;
@@ -274,19 +276,19 @@ TEST(PotentialMaxPrinciple, SolutionBoundedByNorthBoundaryValues) {
       if (j == 0) {
         s.cofum[base + 2] = 2.0;
         sum += 2.0;
-      } else {  // 赤道：N 折入 S
+      } else {  // equator: fold N into S
         s.cofum[base + 2] = 1.0;
         sum += 1.0;
         s.cofum[base + 6] = 1.0;
         sum += 1.0;
-      }  // 内点：N,S
-      s.cofum[base + 8] = -sum;  // 中心
+      }  // interior: N, S
+      s.cofum[base + 8] = -sum;  // center
     }
   }
   double pmin = 1e300, pmax = -1e300;
   for (int i = 0; i < nmlon; ++i) {
     const double x = 2.0 * kPi * i / nmlon;
-    s.pole_phi[i] = 40.0 * std::cos(x) + 10.0;  // 偶极型，范围 [-30,50]
+    s.pole_phi[i] = 40.0 * std::cos(x) + 10.0;  // dipole-like, range [-30, 50]
     pmin = std::min(pmin, s.pole_phi[i]);
     pmax = std::max(pmax, s.pole_phi[i]);
   }

@@ -6,13 +6,13 @@
 namespace tiegcm {
 namespace {
 
-// geopack 的 WGS84 常数（convrt 的 parameter 块，逐字照抄）。
+// WGS84 constants from geopack (convrt parameter block, copied verbatim).
 constexpr double kFlatteningInverse = 298.25;
 constexpr double kE2 = (2.0 - 1.0 / kFlatteningInverse) / kFlatteningInverse;
 constexpr double kE4 = kE2 * kE2;
 constexpr double kE6 = kE4 * kE2;
 constexpr double kE8 = kE4 * kE4;
-constexpr double kReqKm = 6378.16;  // 赤道半径（注意不是 re=6371.2）
+constexpr double kReqKm = 6378.16;  // Equatorial radius (note: distinct from re=6371.2)
 constexpr double kOme2req = (1.0 - kE2) * kReqKm;
 constexpr double kA21 =
     (512.0 * kE2 + 128.0 * kE4 + 60.0 * kE6 + 35.0 * kE8) / 1024.0;
@@ -92,8 +92,9 @@ GeodeticPoint CylindricalToGeodetic(double rho_km, double z_km) {
 
 namespace {
 
-// feldg 的球谐综合（iflag=1/2 共用；iflag=3 只在最后一步把 babs 换成电位）。
-// nmax=13 写死（模块 parameter），g/h 各 196（kApexCoefSize）。
+// Spherical harmonic synthesis from feldg (shared by iflag=1/2; iflag=3 only
+// swaps babs for potential in the final step).
+// nmax=13 is hardcoded (module parameter); g/h each have 196 entries (kApexCoefSize).
 struct CartVec {
   double x = 0.0, y = 0.0, z = 0.0;
 };
@@ -127,7 +128,7 @@ CartVec FeldgCore(double xxx, double yyy, double zzz,
       const double y = xi2 * f;
       const double z = xi3 * (f + f);
       i -= 2;
-      // Fortran 下标整体 -1：h(il)->h[il-1]，h(ih)->h[ih-1]，余类推。
+      // Fortran 1-based indices shifted by -1: h(il)->h[il-1], h(ih)->h[ih-1], etc.
       const int il0 = il - 1;
       const int ih0 = ih - 1;
       if (i < 1) {
@@ -230,7 +231,7 @@ DipoleApexApprox DipoleApex(double gdlat_deg, double gdlon_deg, double alt_km,
   const double ctd = cottd * std_;
   const double sb = -beast / bhor;
   const double cb = -bnorth / bhor;
-  // 注意：Fortran 把 sin 存进叫 ctg 的变量、cos 存进 stg，反直觉但照抄。
+  // Note: Fortran stores sin in ctg and cos in stg; counterintuitive, kept verbatim.
   const double ctg = std::sin(gdlat_deg * dtr);
   const double stg = std::cos(gdlat_deg * dtr);
   const double ang = (gdlon_deg - dipole.elon_deg) * dtr;
@@ -245,7 +246,7 @@ DipoleApexApprox DipoleApex(double gdlat_deg, double gdlon_deg, double alt_km,
   const double stfcpa = ste * dipole.ctp * capang - cte * dipole.stp;
   const double stfspa = sapang * ste;
   out.alon = std::atan2(stfspa, stfcpa) * rtd;
-  // 注意：r 用 re=6371.2（模块 parameter），a 的分母用 req=6378.16，两处不同。
+  // Note: r uses re=6371.2 (module parameter), while a's denominator uses req=6378.16.
   constexpr double kRe = 6371.2;
   constexpr double kReq = 6378.16;
   const double r = alt_km + kRe;
@@ -480,7 +481,7 @@ TrilinResult Trilinear(const double u[8], double xi, double yj, double zk) {
   const double omxi = 1.0 - xi;
   const double omyj = 1.0 - yj;
   const double omzk = 1.0 - zk;
-  // Fortran 列优先：u(1,1,1) 在下标 0；u(2,1,1) 在 1；u(1,2,1) 在 2……
+  // Fortran column-major: u(1,1,1) at index 0, u(2,1,1) at 1, u(1,2,1) at 2, ...
   const double u000 = u[0], u100 = u[1], u010 = u[2], u110 = u[3];
   const double u001 = u[4], u101 = u[5], u011 = u[6], u111 = u[7];
   TrilinResult out;
@@ -498,7 +499,7 @@ TrilinResult Trilinear(const double u[8], double xi, double yj, double zk) {
 }
 
 namespace {
-// C 序 [lat][lon][alt] 表的 (i,j,k) 元（i=经度，j=纬度，k=高度，0 起）。
+// Element (i,j,k) of C-order [lat][lon][alt] table (i=lon, j=lat, k=alt, 0-based).
 inline double TableAt(const std::vector<double>& t, int nlon, int nalt, int i,
                       int j, int k) {
   return t[(static_cast<std::size_t>(j) * nlon + i) * nalt + k];
@@ -513,8 +514,8 @@ std::expected<InterpResult, std::string> InterpField(
     double glat_deg, double glon_deg, double alt_km) {
   const double rtd = ApexRadiansToDegrees();
   constexpr double kReKm = 6371.2;
-  // 空表/尺寸不足直接拒绝：调用方（Setup 前的 Mall）拿到的就是零表，
-  // 不能走到下面的 front()/下标。
+  // Reject empty or undersized tables immediately: callers before Setup (e.g. Mall)
+  // pass zero-sized tables and must not reach front()/indexing below.
   if (nlat < 2 || nlon < 2 || nalt < 2 ||
       gplat.size() < static_cast<std::size_t>(nlat) ||
       gplon.size() < static_cast<std::size_t>(nlon) ||
@@ -528,7 +529,7 @@ std::expected<InterpResult, std::string> InterpField(
   double glonloc = glon_deg;
   if (glonloc < gplon.front()) glonloc += 360.0;
   if (glonloc > gplon.back()) glonloc -= 360.0;
-  (void)glonloc;  // 原文算出 glonloc 但包围盒仍用裸 glon：逐字保留该行为。
+  (void)glonloc;  // Original computes glonloc but brackets with raw glon: preserve verbatim.
   int lat0 = -1;
   double xi = 0.0, dlat = 0.0;
   for (int i = 0; i + 1 < nlat; ++i) {
@@ -568,9 +569,9 @@ std::expected<InterpResult, std::string> InterpField(
     }
   }
   if (k0 < 0) return std::unexpected("intrp: 高度无包围盒");
-  // box(t, lat, lon, k)：u 的第 1 维走纬度(xi)、第 2 维走经度(yj)，与 Fortran
-  // 的 xarray(i0:i0+1,j0:j0+1,k0:k0+1) 逐元对应。TableAt(t,nlon,nalt,lon,lat,k)
-  // 是 C 序 [lat][lon][alt]。
+  // box(t, lat, lon, k): u's 1st dim runs along latitude (xi) and 2nd along
+  // longitude (yj), matching Fortran's xarray(i0:i0+1,j0:j0+1,k0:k0+1) elementwise.
+  // TableAt(t,nlon,nalt,lon,lat,k) uses C-order [lat][lon][alt].
   auto box = [&](const std::vector<double>& t, int lat, int lon, int kk0,
                  double* f, double* dfdn, double* dfde, double* dfdd) {
     double u[8];
@@ -607,7 +608,8 @@ std::expected<InterpResult, std::string> InterpField(
   out.dfvdln = dfvde * rtd / dlon;
   out.dfvdh = -hti * hti * dfvdd / (kReKm * diht);
   if (nlat < 3) return out;
-  // 极区修正：只动经向导数那一列（x/y/v 有，z 没有——与原文一致）。
+  // Polar fix: adjust only the longitude-derivative column (present for x/y/v,
+  // absent for z—matching original).
   auto polar = [&](const std::vector<double>& t) {
     double dm = 0, ddn = 0, dde = 0, ddd = 0;
     box(t, lat0, lon0, k0, &dm, &ddn, &dde, &ddd);
@@ -617,7 +619,7 @@ std::expected<InterpResult, std::string> InterpField(
     const double fac = 0.5 * xi;
     const double omfac = 1.0 - fac;
     xi -= 1.0;
-    // 与 Fortran 的 i0=i0+1 一致（0-based 同样 +1，纬度盒上移一格）。
+    // Matches Fortran i0=i0+1 (0-based +1 as well, shifting the lat box up by one cell).
     ++lat0;
     out.dfxdln = out.dfxdln * omfac + fac * polar(x) * rtd / dlon;
     out.dfydln = out.dfydln * omfac + fac * polar(y) * rtd / dlon;
@@ -640,12 +642,13 @@ ApexField AddDipole(ApexField field, double glat_deg, double glon_deg,
   const double dtr = ApexDegreesToRadians();
   const double cph = std::cos((glon_deg - dipole.elon_deg) * dtr);
   const double sph = std::sin((glon_deg - dipole.elon_deg) * dtr);
-  // 注意命名陷阱（与 dipapx 一处相同）：cth=sin，sth=cos。照抄不改名。
+  // Naming pitfall (same as in dipapx): cth=sin, sth=cos. Kept verbatim.
   const double cth = std::sin(glat_deg * dtr);
   const double sth = std::cos(glat_deg * dtr);
   const double ctm = dipole.ctp * cth + dipole.stp * sth * cph;
-  // 下列四行必须是左结合的两次加减（与 Fortran 的求值顺序逐位一致）：
-  // `a += b - c` 会先算 (b-c)，而原文是 ((a+b)-c)。
+  // Next four lines must be left-associative two-step add/sub (bit-identical to
+  // Fortran evaluation order): `a += b - c` evaluates (b-c) first, whereas
+  // original is ((a+b)-c).
   field.fx = field.fx + sth * dipole.ctp * cph - cth * dipole.stp;
   field.fy += sth * sph;
   field.fz += ctm;
@@ -667,7 +670,7 @@ std::expected<TracedPoint, std::string> TraceFieldLine(
     const ApexDipoleGeometry& dipole) {
   constexpr int kMaxStep = 200;
   constexpr double kReKm = 6371.2;
-  // convrt(iflag=2)：起点的地心纬度与地心距；singml/cgml2 定步长。
+  // convrt(iflag=2): starting geocentric latitude and radius; singml/cgml2 set step size.
   const GeocentricPoint geo = GeodeticToGeocentric(gdlat_deg, alt_km);
   const double dtr = ApexDegreesToRadians();
   const double rtd = ApexRadiansToDegrees();
@@ -682,7 +685,7 @@ std::expected<TracedPoint, std::string> TraceFieldLine(
   state.nstp = 0;
   GeoToCartesian(gdlat_deg, gdlon_deg, alt_km, &state.y[0], &state.y[1],
                  &state.y[2]);
-  // 起点场定追踪方向（linapx 的 feldg(iflag=1) + sign(1,-zmag)）。
+  // Starting field determines trace direction (linapx feldg(iflag=1) + sign(1,-zmag)).
   const GeoField start = IgrfGeodetic(gdlat_deg, gdlon_deg, alt_km, gb);
   if (!(start.magnitude > 0.0) || !std::isfinite(start.magnitude)) {
     return std::unexpected("linapx: 起点场强非正或非有限");
@@ -700,7 +703,7 @@ std::expected<TracedPoint, std::string> TraceFieldLine(
     state.bb = b.magnitude;
     state.nstp += 1;
     if (state.nstp >= kMaxStep) {
-      // maxs fallback：dipapx 近似 + alat 公式（与 linapx 逐字对应）。
+      // maxs fallback: dipapx approximation + alat formula (verbatim from linapx).
       const double rho =
           std::sqrt(state.y[0] * state.y[0] + state.y[1] * state.y[1]);
       const GeodeticPoint gp = CylindricalToGeodetic(rho, state.y[2]);
@@ -826,8 +829,9 @@ std::expected<ApexTables, std::string> BuildApexTables(
 }
 
 namespace {
-// gradxyzv/grapxyzv 共用的椭球几何：rho（东向弧长因子）与 ddisdth（北向）。
-// 常数取原文数值（req**2 舍入 40680925、req**2*E2 = 272340），不用 req 重算。
+// Ellipsoid geometry shared by gradxyzv/grapxyzv: rho (eastward arc-length
+// factor) and ddisdth (northward). Constants use original literals (req**2
+// rounded to 40680925, req**2*E2 = 272340) rather than recomputing from req.
 struct EllipsoidFactors {
   double rho = 0.0;
   double ddisdth = 0.0;
@@ -846,7 +850,7 @@ EllipsoidFactors GeoidFactors(double alt_km, double cth, double sth) {
   out.ddisdth = std::sqrt(drhodth * drhodth + dzetdth * dzetdth);
   return out;
 }
-// adpl 的 cth/sth（命名陷阱：cth=sin，sth=cos，照抄不改名）。
+// cth/sth from adpl (naming pitfall: cth=sin, sth=cos; kept verbatim).
 inline void DipoleTrig(double glat_deg, double* cth, double* sth) {
   const double dtr = ApexDegreesToRadians();
   *cth = std::sin(glat_deg * dtr);
@@ -1107,7 +1111,7 @@ std::expected<GeoPoint, std::string> QuasiDipoleToGeo(
   const double dtr = ApexDegreesToRadians();
   const double rtd = ApexRadiansToDegrees();
   double qdlat_offset = qdlat_deg;
-  // 精确命中 ±90 才挪（Fortran 的 == 比较，double 逐位一致）。
+  // Shift only on exact match to +/-90 (Fortran == comparison, bit-identical in double).
   if (qdlat_deg == 90.0) {
     qdlat_offset = 90.0 - std::sqrt(kPrecise) * rtd;
   } else if (qdlat_deg == -90.0) {
@@ -1192,7 +1196,7 @@ std::expected<GeoPoint, std::string> QuasiDipoleToGeo(
     const double clm2 = coslm * coslm;
     const double slm2 = slm * slm;
     const double sad2 = sad * sad;
-    // 原文 `cal*caL`（大小写笔误，Fortran 不敏感）即 cal*cal。
+    // Original `cal*caL` (case typo, Fortran is case-insensitive) means cal*cal.
     const double cal2 = cal * cal;
     const double clp2 = clm2 + slm2 * sad2 -
                         2.0 * slm * cad * coslm * sad * cal -

@@ -1,6 +1,8 @@
-// pdynamo 电场微分核（pthreed 2D / pefield 3D）纯 C++ 与 Fortran 参考逐点对拍。
-// 输入为制造的光滑电位 phim2d/phim3d（列 nmlonp1 = 列 1 周期），dt0dts/dt1dts
-// 制造为正，rcos0s 取一天算例磁网格真值。
+// Point-by-point comparison between pure C++ and Fortran reference for the
+// pdynamo electric-field differentiation kernels (pthreed 2D / pefield 3D).
+// Inputs are manufactured smooth potentials phim2d/phim3d (periodic with
+// col nmlonp1 == col 1), positive manufactured dt0dts/dt1dts, and true
+// consdyn rcos0s from the one-day test magnetic grid.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -36,9 +38,9 @@ class EFieldTest : public ::testing::Test {
     nmlonp1_ = nmlon_ + 1;
     nmlev_ = 8;
     r0_ = 6371.0 + 90.0;   // h0 = 90 km
-    rcos0s_ = mag_.rcos0s;  // 真实 consdyn rcos0s
+    rcos0s_ = mag_.rcos0s;  // true consdyn rcos0s
 
-    // dt0dts / dt1dts：制造正值（分母不可为零）。
+    // dt0dts / dt1dts: manufactured positive values (denominator must not be zero).
     dt0dts_.resize(nmlat_);
     dt1dts_.resize(nmlat_);
     for (int j = 0; j < nmlat_; ++j) {
@@ -47,7 +49,7 @@ class EFieldTest : public ::testing::Test {
       dt1dts_[j] = 1.0 + 0.1 * std::sin(lat);
     }
 
-    // 制造光滑 2D 电位（行主序，列 nmlonp1 = 列 1 周期）。
+    // Manufactured smooth 2D potential (row-major, periodic col nmlonp1 = col 1).
     const std::size_t n2 =
         static_cast<std::size_t>(nmlonp1_) * static_cast<std::size_t>(nmlat_);
     phim2d_.assign(n2, 0.0);
@@ -62,7 +64,7 @@ class EFieldTest : public ::testing::Test {
     }
     for (int j = 1; j <= nmlat_; ++j) phim2d_[i2(nmlonp1_, j)] = phim2d_[i2(1, j)];
 
-    // 制造光滑 3D 电位（行主序，列 nmlonp1 = 列 1 周期）。
+    // Manufactured smooth 3D potential (row-major, periodic col nmlonp1 = col 1).
     const std::size_t n3 = n2 * static_cast<std::size_t>(nmlev_);
     phim3d_.assign(n3, 0.0);
     for (int j = 1; j <= nmlat_; ++j) {
@@ -157,7 +159,7 @@ TEST_F(EFieldTest, EField3DMatchesFortran) {
   Cmp("emz3d", res->emz3d, femz);
 }
 
-// 结构不变量：2D/3D 电场在经度上周期（列 nmlonp1 == 列 1），且非平凡。
+// Structural invariant: 2D/3D electric fields are periodic in longitude (col nmlonp1 == col 1) and nontrivial.
 TEST_F(EFieldTest, OutputIsLongitudePeriodic) {
   tiegcm::EField2DInput in2;
   in2.nmlat = nmlat_;

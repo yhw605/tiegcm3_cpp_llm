@@ -75,8 +75,8 @@ double AdvanceTemperature(const DerivedConstants& constants, const State& input,
   tni.resize(static_cast<std::size_t>(nlev));
   height.resize(static_cast<std::size_t>(nlev));
   density.resize(static_cast<std::size_t>(nlev));
-  // dt.F:126-386 的第二次纬度扫描：装配三对角系统、求解、把 tn 写进 itc。
-  // 平滑与底边界属于第三次扫描，见下面 filter_tn 之后那一段。
+  // Second latitude sweep of dt.F:126-386: assemble tridiagonal system, solve, write tn into itc.
+  // Smoothing and lower boundary belong to the third sweep; see the section after filter_tn below.
   for (int lat = lat0; lat <= lat1; ++lat) {
     for (int i = lon0; i <= lon1; ++i) {
       for (int k = lev0; k <= lev1 - 1; ++k) {
@@ -250,8 +250,8 @@ double AdvanceTemperature(const DerivedConstants& constants, const State& input,
         const int slot = Slot2(k, i, lev0, nlev, lon0);
         const double cpi =
             0.5 * (work->cp(k, i, lat) + work->cp(k + 1, i, lat));
-        // dt.F:288 的 w_upd 是 dynamics.F:874 传进来的 w(...,itc)，也就是本步
-        // swdot 刚写好的那一层，不是 time_level。
+        // w_upd at dt.F:288 is w(...,itc) passed from dynamics.F:874—the level just
+        // written by swdot in this step, not time_level.
         const double wi = 0.5 * (input.omega(k, i, lat, output_level) +
                                  input.omega(k + 1, i, lat, output_level));
         const double qpart =
@@ -300,10 +300,12 @@ double AdvanceTemperature(const DerivedConstants& constants, const State& input,
     }
   }
 
-  // dt.F:389 的 filter_tn 夹在第二次与第三次纬度扫描之间，所以 dt.F:399 的
-  // tn_nm 平滑读的是滤波后的 tn。此刻 lev1 还是上一步留下的 spval：ringfilter
-  // 逐层独立，不会把它带进 lev1-1，第三次扫描随后再把 lev1 写回 kMissing。
-  // tn 是 Field<4> 的一个时间层，取不出 Field<3> 的引用，所以经一个临时场进出。
+  // filter_tn at dt.F:389 sits between the second and third latitude sweeps, so
+  // tn_nm smoothing at dt.F:399 reads the filtered tn. At this point lev1 still holds
+  // spval from the previous step: ringfilter operates independently per level and does
+  // not propagate it into lev1-1, and the third sweep then resets lev1 to kMissing.
+  // Because tn is one time level of Field<4> and cannot yield a Field<3> reference,
+  // copy in and out through a temporary field.
   if (tn_filter) {
     static thread_local Field<3> tn_slice;
     static thread_local bool tn_slice_ready = false;
@@ -335,7 +337,7 @@ double AdvanceTemperature(const DerivedConstants& constants, const State& input,
     }
   }
 
-  // dt.F:392-421 的第三次纬度扫描：平滑、顶层写 spval、存底边界。
+  // Third latitude sweep of dt.F:392-421: smooth, write spval at top level, store lower boundary.
   const double dts = constants.Dtsmooth();
   const double dtsd2 = constants.DtsmoothDiv2();
   for (int lat = lat0; lat <= lat1; ++lat) {

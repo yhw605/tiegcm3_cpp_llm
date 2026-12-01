@@ -1,6 +1,8 @@
-// pdynamo `pthreed`（场线垂直插值）纯 C++ 与 Fortran 参考逐点对拍，并验证
-// consdyn table(:,2) 的构建（C++ MagneticGrid vs Fortran build_table）与其
-// 作为 ylatm 正向映射逆的物理一致性。输入为制造的光滑 phim2d / zpotm3d。
+// Pointwise comparison of pure C++ vs Fortran reference for pdynamo `pthreed`
+// (field-line vertical interpolation), plus verification of consdyn table(:,2)
+// construction (C++ MagneticGrid vs Fortran build_table) and its physical
+// consistency as the inverse of the ylatm forward map. Inputs are smooth
+// manufactured phim2d / zpotm3d fields.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -27,7 +29,7 @@ void tiegcm_pthreed(int nmlat, int nmlon, int nmlev, double re, double r0,
 
 namespace {
 
-// consdyn 常数（cm）。
+// consdyn constants (cm).
 constexpr double kRe = 6.37122e8;
 constexpr double kR0 = 6.37122e8 + 9.0e6;
 constexpr double kR1 = 1.06e7;
@@ -54,7 +56,7 @@ class PthreedTest : public ::testing::Test {
       dt1dts_[j] = 1.0 + 0.1 * std::sin(lat);
     }
 
-    // 制造光滑 2D 电位（列 nmlonp1 = 列 1 周期）。
+    // Smooth manufactured 2D potential (periodic: col nmlonp1 = col 1).
     const std::size_t n2 =
         static_cast<std::size_t>(nmlonp1_) * static_cast<std::size_t>(nmlat_);
     phim2d_.assign(n2, 0.0);
@@ -69,7 +71,7 @@ class PthreedTest : public ::testing::Test {
     for (int j = 1; j <= nmlat_; ++j)
       phim2d_[i2(nmlonp1_, j)] = phim2d_[i2(1, j)];
 
-    // 制造 3D 位势高度（cm），随 k 递增（底层 ~90 km）。
+    // Manufactured 3D geopotential height (cm), increasing with k (~90 km at base).
     const std::size_t n3 = n2 * static_cast<std::size_t>(nmlev_);
     zpotm3d_.assign(n3, 0.0);
     for (int j = 1; j <= nmlat_; ++j) {
@@ -116,8 +118,8 @@ class PthreedTest : public ::testing::Test {
   std::vector<double> dt0dts_, dt1dts_, phim2d_, zpotm3d_;
 };
 
-// consdyn table(:,2)：C++ MagneticGrid 与 Fortran build_table 逐点一致，且
-// 单调、端点 table2[90]=π/2。
+// consdyn table(:,2): C++ MagneticGrid matches Fortran build_table pointwise,
+// is monotonic, and satisfies endpoint table2[90] = pi/2.
 TEST_F(PthreedTest, Table2MatchesFortranAndIsMonotonic) {
   const std::size_t n3 = static_cast<std::size_t>(nmlonp1_) *
                          static_cast<std::size_t>(nmlat_) *
@@ -141,7 +143,8 @@ TEST_F(PthreedTest, Table2MatchesFortranAndIsMonotonic) {
   for (int i = 1; i <= 89; ++i) EXPECT_GT(mag_.table2[i], mag_.table2[i - 1]);
 }
 
-// table(:,2) 是 ylatm 正向映射（θ0→λs）的逆：forward(table2[i]) ≈ (i-1)·dtheta。
+// table(:,2) inverts the ylatm forward map (theta0 -> lam_s):
+// forward(table2[i]) approx (i-1)*dtheta.
 TEST_F(PthreedTest, Table2InvertsForwardLatitudeMap) {
   const double dtheta = (4.0 * std::atan(1.0)) / (2.0 * 90.0);
   auto forward = [](double x) {
@@ -160,7 +163,7 @@ TEST_F(PthreedTest, Table2InvertsForwardLatitudeMap) {
   EXPECT_LT(worst, 1e-9) << "table2 不是正向映射的逆，worst=" << worst;
 }
 
-// pthreed 全链：C++ DynamoPthreed vs Fortran tiegcm_pthreed（6 个 3D 场 + 4 个 2D 场）。
+// Full pthreed chain: C++ DynamoPthreed vs Fortran tiegcm_pthreed (6 3D + 4 2D fields).
 TEST_F(PthreedTest, MatchesFortran) {
   tiegcm::PthreedInput in;
   in.nmlat = nmlat_;
@@ -205,7 +208,8 @@ TEST_F(PthreedTest, MatchesFortran) {
   Cmp("elam", res->elam, felam);
 }
 
-// 结构不变量：3D 场经度周期（列 nmlonp1 == 列 1）、极点 phim3d 为常数、有限。
+// Structural invariants: 3D fields are periodic in longitude (col nmlonp1 == col 1);
+// polar phim3d is constant and finite.
 TEST_F(PthreedTest, OutputIsPeriodicAndPolarConstant) {
   tiegcm::PthreedInput in;
   in.nmlat = nmlat_;
@@ -230,7 +234,7 @@ TEST_F(PthreedTest, OutputIsPeriodicAndPolarConstant) {
       EXPECT_DOUBLE_EQ(res->ephi3d[i3(nmlonp1_, j, k)],
                        res->ephi3d[i3(1, j, k)]);
     }
-  // 极行 phim3d 为常数（经向均值），且有限。
+  // Polar rows of phim3d are constant (zonal mean) and finite.
   const double ps = res->phim3d[i3(1, 1, 1)];
   const double pn = res->phim3d[i3(1, nmlat_, 1)];
   for (int i = 1; i <= nmlonp1_; ++i)
@@ -242,11 +246,14 @@ TEST_F(PthreedTest, OutputIsPeriodicAndPolarConstant) {
   for (const double v : res->elam3d) ASSERT_TRUE(std::isfinite(v));
 }
 
-// 按磁纬切开的护网。`DynamoPthreedDistributed` 现在把 interior 与收尾（极点/emz3d/
-// 周期列）两段都限制在本带，然后只把 `phim3d` 拼回，所以它成立的前提是「每个格子只读
-// 同列的 zpot 与同行的二维量」——这里按 2/3/4/16 条带各跑一遍再拼，与整域一遍**逐位**
-// 比（位模式比较，不是容差；20 号 §6.83）。带划分用的是链上共用的 `DynamoMagBandFor`，
-// 其中 size=16 会留出空带，正好把空带的分支也走一遍。
+// Regression guard for magnetic-latitude banding. `DynamoPthreedDistributed`
+// restricts both interior and finish (poles/emz3d/periodic col) passes to each
+// rank's band and stitches only `phim3d`, which relies on each cell reading only
+// same-column zpot and same-row 2D fields -- here we run with 2/3/4/16 bands,
+// stitch them, and compare **bit-for-bit** (bit-pattern equality, not a
+// tolerance) against the whole-domain run. Bands come from the shared
+// `DynamoMagBandFor`, where size=16 leaves empty bands so the empty-band branch
+// is exercised too.
 TEST_F(PthreedTest, BandsStitchIntoTheWholeDomainBitForBit) {
   tiegcm::PthreedInput in;
   in.nmlat = nmlat_;
@@ -289,7 +296,7 @@ TEST_F(PthreedTest, BandsStitchIntoTheWholeDomainBitForBit) {
                     &st.emz3d}) {
       v->assign(n3, 0.0);
     }
-    // 2D 电场来自第 1 段，每个 rank 整域持有，与带无关。
+    // 2D electric fields come from step 1, held globally on each rank (band-independent).
     st.ed1 = whole->ed1;
     st.ed2 = whole->ed2;
     st.ephi = whole->ephi;

@@ -11,9 +11,10 @@ namespace tiegcm {
 void ChemRatesTdep(const State& state, int time_level, int lev0, int lev1,
                    int lon0, int lon1, int lat, double f107, double sfeps,
                    bool duff, ThermalWorkspace* work) {
-  // 主循环按 k 批量：无分支的 transcendental 走 libmvec（Exp4/PowC4，
-  // 与标量差几个 ULP，门限放得下）；rk3/ra2 的分支与 sqrt 组留标量。
-  // f107/sfeps/duff 的常量因子提到 i 循环外面。
+  // Main loop batched along k: branchless transcendentals use libmvec
+  // (Exp4/PowC4, within a few ULPs of scalar and well inside tolerances);
+  // branched rk3/ra2 and sqrt terms stay scalar. Constant factors depending on
+  // f107/sfeps/duff are hoisted outside the i loop.
   const double c_b80 = 1.0 + 0.11 * (f107 - 65.0) / 165.0;
   const double c_b90 = 1.0 + 0.2 * (f107 - 65.0) / 100.0;
   for (int i = lon0; i <= lon1; ++i) {
@@ -145,7 +146,7 @@ void ChemRatesTdep(const State& state, int time_level, int lev0, int lev1,
                                     : 2.7e-7 * std::pow(te300[t], 0.7);
         }
       }
-      // 夜侧 sco2/vo2 = 1e76，指数项远低于 -690，直接置 0 免 4 次 libmvec 调用。
+      // Nightside sco2/vo2 = 1e76 puts exponents well below -690; zero directly to skip 4 libmvec calls.
       if (fno2[0] >= 1.0e30 && fno2[1] >= 1.0e30 && fno2[2] >= 1.0e30 &&
           fno2[3] >= 1.0e30) {
         for (int t = 0; t < 4; ++t) {

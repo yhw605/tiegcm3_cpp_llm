@@ -1,4 +1,4 @@
-// cons.F consdyn 磁网格、apex sunloc、以及真实磁网格上的 Heelis 电位。
+// cons.F consdyn magnetic grid, apex sunloc, and Heelis potential on the real magnetic grid.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -51,7 +51,7 @@ TEST_F(MagneticGridTest, YlatmMonotonicAndAntisymmetric) {
 }
 
 TEST_F(MagneticGridTest, YlatmAtTheta0MatchesClosedForm) {
-  // theta0=45° 落在 0 基 idx 72；映射后 ylatm=29.916486°。
+  // theta0=45 deg falls at 0-based idx 72; mapped ylatm=29.916486 deg.
   EXPECT_NEAR(mag_.ylatm[72] * kRtd, 29.916486, 1.0e-4);
 }
 
@@ -84,7 +84,7 @@ TEST_F(MagneticGridTest, Rcos0sIsSymmetricAndSubunitary) {
   EXPECT_LT(rc_sym, kAngleTolerance) << "rcos0s 南北不对称";
 }
 
-// sunloc：2002 day81（近春分）0 UT，日下点纬度应近 0，经度近 ±180。
+// sunloc: 2002 day 81 (near vernal equinox) 0 UT; subsolar lat should be near 0, lon near +-180.
 TEST(ApexSunloc, NearEquinoxSubsolarAndDipoleLongitude) {
   tiegcm::ApexFortranBackend apex;
   const tiegcm::SunLocation sun = apex.Sunloc(2002, 81, 0.0);
@@ -98,15 +98,16 @@ TEST(ApexSunloc, NearEquinoxSubsolarAndDipoleLongitude) {
   ASSERT_TRUE(std::isfinite(sun.dipole_lon_deg));
   EXPECT_GE(sun.dipole_lon_deg, -180.0);
   EXPECT_LE(sun.dipole_lon_deg, 180.0);
-  // 偶极系相对地理系旋转约 72°，二者必须显著不同；否则说明 dypol 的 rtd
-  // 未初始化（colat=elon=0 会让 solgmlon 原样返回地理经度）。
+  // The dipole frame is rotated ~72 deg relative to geographic, so the two must
+  // differ significantly; otherwise dypol's rtd is uninitialized (colat=elon=0
+  // makes solgmlon return the geographic longitude unchanged).
   EXPECT_GE(std::fabs(sun.dipole_lon_deg - sun.subsol_lon_deg), 10.0)
       << "太阳偶极经度未相对地理经度旋转，dypol 可能未初始化";
-  // 用 solgmlon 公式独立算出的期望值（colat≈10.37°, elon≈-71.67°）。
+  // Expected value computed independently via the solgmlon formula (colat~10.37 deg, elon~-71.67 deg).
   EXPECT_NEAR(sun.dipole_lon_deg, -106.4, 0.5);
 }
 
-// 在真实磁网格与真实太阳经度上跑 Heelis，确认电位物理量级。
+// Run Heelis on the real magnetic grid and real solar longitude to verify physical potential magnitude.
 TEST(HeelisOnRealGrid, PotentialHasKilovoltRange) {
   auto grid = tiegcm::testing::LoadOneDayGrid();
   ASSERT_TRUE(grid.has_value()) << grid.error();

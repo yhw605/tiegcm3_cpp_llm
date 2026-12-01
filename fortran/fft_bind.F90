@@ -1,6 +1,7 @@
-! fft9.F 的 set999 / fft999 给 C++ 的入口。两边都用 -fdefault-real-8，
-! 默认 real 与 c_double 同宽。tiegcm/src 的原版零改动；fft9.F 这份拷贝
-! 只把 SET999 里的 shutdown 换成 stop，避免再链 TIEGCM 的停机例程。
+! Entry points to set999 / fft999 from fft9.F for C++. Both sides use
+! -fdefault-real-8 so default real matches c_double in width. The original
+! tiegcm/src is untouched; this copy of fft9.F only replaces shutdown with
+! stop inside SET999 to avoid linking TIEGCM's shutdown routines.
 
 subroutine tiegcm_set999(trigs, ntrigs, ifax, n, ok) &
      bind(C, name='tiegcm_set999')

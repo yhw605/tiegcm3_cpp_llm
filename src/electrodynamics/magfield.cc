@@ -57,7 +57,7 @@ MagFieldDerived DeriveMagField(const MagneticGeometry& geom) {
       double bx = yb / bmod;
       double by = xb / bmod;
       double bz = -zb / bmod;
-      // 最小磁倾角截断（magdyn）。
+      // Minimum magnetic dip angle cutoff (magdyn).
       if (std::fabs(bz) - dipmin < 0.0) {
         const double scale = cosdipmin / std::sqrt(1.0 - bz * bz);
         bx *= scale;

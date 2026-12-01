@@ -147,9 +147,10 @@ void BlendNudgeVolume(NudgeSession& session, State* state, int lon0, int lon1,
   }
 }
 
-// 主历史的 29 个名字，顺序就是 fields.F:225 起 f4d 的前 nf4d_hist=29 项
-// （fields.F:21）。Fortran 的 primary 历史不解析名字表，写的就是这 29 个；
-// C++ 的 WritePrimaryFrame 要一份显式表，所以在这里立唯一一处。
+// The 29 primary history field names, ordered as the first nf4d_hist=29 entries
+// of f4d starting at fields.F:225 (fields.F:21). Fortran primary history does
+// not parse a name list and simply writes these 29; C++ WritePrimaryFrame
+// needs an explicit list, so it is defined in this single place.
 const std::vector<std::string>& PrimaryHistoryNames() {
   static const std::vector<std::string> names = {
       "TN",    "UN",     "VN",     "O2",    "O1",    "HE",    "OP",    "N2D",
@@ -166,8 +167,9 @@ std::string UpperCopy(std::string s) {
   return s;
 }
 
-// 与 test/bench 同一口径：相对仓库根的路径优先按当前目录解析，失败后退到
-// $TIEGCM_DATA（或 ~/data/TIEGCM-Data），并把前缀里的 "data/" 去掉。
+// Same convention as test/bench: paths relative to the repo root resolve from
+// the current directory first, falling back to $TIEGCM_DATA (or
+// ~/data/TIEGCM-Data) with any leading "data/" prefix stripped.
 std::expected<std::filesystem::path, std::string> ResolveDataPath(
     const std::filesystem::path& configured) {
   if (std::filesystem::exists(configured)) {
@@ -203,7 +205,7 @@ std::expected<std::vector<GswmClimatology>, std::string> LoadGswmFiles(
   for (const std::filesystem::path& path :
        {input.boundary.gswm_mi_di, input.boundary.gswm_mi_sdi,
         input.boundary.gswm_nm_di, input.boundary.gswm_nm_sdi}) {
-    // 空路径 = 该分量缺席（mi 走 Hough，nm 直接跳过），与 len_trim>0 对应。
+    // Empty path = component absent (mi falls back to Hough, nm is skipped), matching len_trim>0.
     if (path.empty()) continue;
     auto resolved = ResolveDataPath(path);
     if (!resolved) {
@@ -242,14 +244,17 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
   }
-  // 和 REMIX/HIDRA 同一次启动时，先按应用号切开，分解和晕区都不算上对端。
-  // 纯 TIEGCM 作业切出来的秩号和世界秩相同，通信器仍用原来的那份。
-  // 触发条件：gamera+!oneway（找 REMIX），或 world 比分解大（MPMD 带了对端，
-  // 如 mock HIDRA）。纯作业 world==分解，不进 split/join，行为不变。
+  // When launched together with REMIX/HIDRA, split by app ID first so neither
+  // decomposition nor halos include peers. Pure TIEGCM runs get ranks identical
+  // to world ranks and keep using the original communicator.
+  // Triggered when gamera+!oneway (looking for REMIX), or world size exceeds
+  // decomposition size (MPMD with peers such as mock HIDRA). Pure jobs have
+  // world == decomposition and skip split/join with unchanged behavior.
   std::optional<RemixLink> remix_link;
   bool remix_live = false;
-  // HIDRA 三对端（40/54/59）：rank/comm/id 全员一致（0 号广播发现结果），
-  // 供每步 ExportHidra 的 gather（全员）+ send（仅 0 号）用。
+  // Three HIDRA peers (40/54/59): rank/comm/id are identical across all ranks
+  // (rank 0 broadcasts discovery results) for per-step ExportHidra gather (all
+  // ranks) + send (rank 0 only).
   std::array<int, 3> hidra_ranks{-1, -1, -1};
   std::array<MPI_Comm, 3> hidra_comms{MPI_COMM_NULL, MPI_COMM_NULL,
                                       MPI_COMM_NULL};
@@ -289,10 +294,11 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     MPI_Bcast(&live, 1, MPI_INT, 0, ModelComm());
     remix_live = live == 1;
     remix_link = std::move(*joined);
-    // HIDRA 对端表必须全员一致：只有 cpl 成员（0 号）才有 IAm 表，
-    // 其它 rank 的 link 是空的（hidra 全 -1），直接用会分岔（0 号进 gather，
-    // 其余跳过 → Gatherv 永远等不到人）。0 号广播发现结果。
-    // hidra_ids 与 ExportHidra 共用同一顺序（40/54/59）。
+    // The HIDRA peer table must be identical across all ranks: only the cpl
+    // member (rank 0) has the IAm table while other ranks have an empty link
+    // (all hidra -1); using it directly would diverge (rank 0 enters gather
+    // while others skip -> Gatherv hangs forever). Rank 0 broadcasts discovery.
+    // hidra_ids uses the same order as ExportHidra (40/54/59).
     for (int h = 0; h < 3; ++h) {
       hidra_ranks[h] = -1;
       hidra_comms[h] = MPI_COMM_NULL;
@@ -311,9 +317,10 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       }
     }
     MPI_Bcast(hidra_ranks.data(), 3, MPI_INT, 0, ModelComm());
-    // comm 是 MPI_Comm，不能直接 Bcast；非 0 号按 peers 有无重建句柄不现实，
-    // 但发送只发生在 0 号（ExportHidra 内按 rank==0 && comm 有效才发），
-    // 其余 rank 传 NULL 只参与 gather。hidra_ids 同理只需 0 号用。
+    // comm is an MPI_Comm and cannot be Bcast directly; reconstructing handles
+    // on non-zero ranks from peer presence is impractical, so sends happen only
+    // on rank 0 (ExportHidra checks rank==0 && valid comm) while other ranks
+    // pass NULL and only participate in gather. Same for hidra_ids (rank 0 only).
     hidra_live =
         hidra_ranks[0] >= 0 || hidra_ranks[1] >= 0 || hidra_ranks[2] >= 0;
   }
@@ -352,8 +359,8 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     return std::unexpected(read.error());
   }
 
-  // apxparm + magdyn 一次（tgcm.F:86-94/125）。降级位形的 dynamo=0 只影响
-  // consdyn 的 dt1dts，lamdas 所需的派生量照算。
+  // apxparm + magdyn once (tgcm.F:86-94/125). Degraded dynamo=0 config only
+  // affects consdyn's dt1dts; derived quantities needed by lamdas are still computed.
   ApexCppBackend apex;
   if (input.magnetic.has_value() && !input.magnetic->igrf_coeffs.empty()) {
     auto loaded = apex.UseIgrfFile(input.magnetic->igrf_coeffs);
@@ -397,7 +404,8 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       *stop = ModelTime{input.calendar.start_day + 1, 0, 0, 0};
       return;
     }
-    // 强迫场的时间覆盖取整轮（首窗起点到末窗终点，含窗之间的空隙）。
+    // Time coverage of forcing fields spans the full run (start of first window
+    // to stop of last window, including gaps between windows).
     *start = input.primary.series.front().start;
     *stop = input.primary.series.back().stop;
   };
@@ -446,11 +454,11 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     ctmt = std::move(*loaded);
   }
 
-  // eddy_dif>0 时 constants 建逐日涡扩散表（cons.F:208-235）；否则常数廓线。
+  // When eddy_dif>0, constants builds a daily eddy diffusivity table (cons.F:208-235); otherwise constant profile.
   const DerivedConstants constants(input.grid, input.step_seconds,
                                    input.eddy_dif);
   LowerBoundary boundary;
-  // bgrddata 背景场：init 时一次读入（rd_bgrddata），代替常数背景。
+  // bgrddata background field: read once at init (rd_bgrddata), replacing constant background.
   std::optional<BgrdTable> bgrd;
   if (!input.boundary.bgrddata_ncfile.empty()) {
     auto path = ResolveDataPath(input.boundary.bgrddata_ncfile);
@@ -463,8 +471,9 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     }
     bgrd = std::move(*loaded);
   }
-  // init_lbc 对应：Hough 廓线建一次（bndry_diurnal/semidiurnal），每步只算
-  // 复指数。SABER/TIDI/CTMT 模式下（goto 100）连廓线都不用建。
+  // Corresponds to init_lbc: Hough profiles built once (bndry_diurnal/semidiurnal),
+  // evaluating only complex exponentials per step. In SABER/TIDI/CTMT mode (goto 100),
+  // even profile construction is skipped.
   HoughTides hough;
   if (!use_climatology) {
     HoughGrid hg;
@@ -487,8 +496,8 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     hough.use_semidiurnal = input.boundary.gswm_mi_sdi.empty();
     hough.use_diurnal = input.boundary.gswm_mi_di.empty();
   }
-  // soldata.F 的 rd_soldata 在 init 时一次读入；get_soldata 每步插值。
-  // 放 step_config 之前：下面赋值要取它的地址。
+  // soldata.F rd_soldata reads once at init; get_soldata interpolates per step.
+  // Placed before step_config since assignments below take its address.
   std::optional<SeeTable> see_table;
   if (!input.forcing.see_ncfile.empty()) {
     auto see_path = ResolveDataPath(input.forcing.see_ncfile);
@@ -516,12 +525,13 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
   step_config.physics = input.physics;
   step_config.power = input.forcing.power;
   step_config.ctpoten = input.forcing.ctpoten;
-  // 没写 BY 时保持 0。写了常值、时间序列或 IMF 文件时，prepare 更新 live.by。
+  // Remains 0 when BY is unset; prepare updates live.by when a constant, time series, or IMF file is given.
   step_config.by_imf = input.forcing.by_imf;
   step_config.potential_model = input.forcing.potential_model;
   step_config.tides = &*tides;
-  // [mi_di, mi_sdi, nm_di, nm_sdi] 在位掩码（文件顺序）；SABER/TIDI/CTMT
-  // 模式下 tides 本来就是空的，掩码照置但 prepare 会整体换空集。
+  // Presence bitmask for [mi_di, mi_sdi, nm_di, nm_sdi] (file order); in
+  // SABER/TIDI/CTMT mode `tides` is empty anyway, so the mask is still set while
+  // prepare swaps in the empty set as a whole.
   step_config.gswm_present = {
       !input.boundary.gswm_mi_di.empty(), !input.boundary.gswm_mi_sdi.empty(),
       !input.boundary.gswm_nm_di.empty(), !input.boundary.gswm_nm_sdi.empty()};
@@ -545,8 +555,9 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
   step_config.o2o_fs = &o2o_fs;
   step_config.major_scratch = &major_scratch;
 
-  // init.F:206 只在 calc_helium=1 时读 he_coefs 并 setfft。系数网格与模式网格
-  // 不同时，拉普拉斯按 laplacian.F 做 interp2d。对象必须活过主循环。
+  // init.F:206 reads he_coefs and runs setfft only when calc_helium=1. When the
+  // coefficient grid differs from the model grid, Laplacian runs interp2d per
+  // laplacian.F. Must outlive the main loop.
   std::optional<SpectralLaplacian> helium_lap;
   if (input.physics.calc_helium) {
     auto path = ResolveDataPath(input.forcing.he_coefs);
@@ -559,8 +570,8 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     step_config.helium_lap = &*helium_lap;
   }
 
-  // advance.F:184。doEclipse 默认关。路径空着就用 $TIEGCM_DATA/eclipse_list.nc。
-  // 目录要活过主循环：圆周量跨经度保留。
+  // advance.F:184. doEclipse defaults to off; empty path uses $TIEGCM_DATA/eclipse_list.nc.
+  // Catalog must outlive the main loop: circumferential quantities persist across longitudes.
   std::optional<EclipseCatalog> eclipse;
   if (input.physics.eclipse) {
     const std::filesystem::path configured = input.physics.eclipse_list.empty()
@@ -574,7 +585,7 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     step_config.eclipse = &*eclipse;
   }
 
-  // input.F:720。saps 默认关。路径空着就用 $TIEGCM_DATA/subaur_data.nc。
+  // input.F:720. saps defaults to off; empty path uses $TIEGCM_DATA/subaur_data.nc.
   std::optional<SapsTable> saps;
   if (input.physics.saps) {
     const std::filesystem::path configured = input.physics.subaur_data.empty()
@@ -589,9 +600,10 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
   }
   if (input.forcing.kp_set) step_config.kp = input.forcing.kp;
 
-  // define_phim3d 在主循环之前做一次。DYNAMO=0 时源场电位已被清零，
-  // 这里不建会话，电位钩子是空的。np>1 时每个 rank 用收集后的全局场各建一份
-  // 同样的路由与会话（见 dynamo_driver 的收集与写回）。
+  // define_phim3d runs once before the main loop. When DYNAMO=0, source
+  // potential is already zeroed, no session is created, and potential hooks are
+  // empty. When np>1, each rank builds an identical router and session from the
+  // gathered global fields (see dynamo_driver gather and write-back).
   std::optional<DynamoSession> dynamo_session;
   if (input.physics.dynamo) {
     auto opened = OpenDynamo(input.grid, *domain, *geometry, mgrid, state);
@@ -601,8 +613,9 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     dynamo_session = std::move(*opened);
   }
 
-  // advance.F:232 每步都算日下点。极光开着时 AdvanceDynamics 读偶极经度；
-  // 关着时没有读者。指针在 TemperatureHooks 里按值拷走，目标必须活过主循环。
+  // advance.F:232 computes subsolar point every step. When aurora is on,
+  // AdvanceDynamics reads dipole longitude; when off, there are no readers.
+  // The pointer is copied by value into TemperatureHooks, so `sun` must outlive the main loop.
   SunLocation sun;
   step_config.sun = &sun;
   const std::string potential = UpperCopy(input.forcing.potential_model);
@@ -727,8 +740,8 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
   live.ctpoten = input.forcing.ctpoten;
   live.kp = input.forcing.kp;
   live.al = input.forcing.al;
-  // live 从常值起步，每步被时间序列/GPI 覆盖。指针一直挂着即可：没有覆盖时
-  // 读到的是同一个常值。
+  // `live` starts from constants and is overwritten per step by time
+  // series/GPI. Pointers stay attached: without overrides they read the constant.
   step_config.power_now = &live.power;
   step_config.by_imf_now = &live.by;
   step_config.f107_now = &live.f107;
@@ -897,8 +910,8 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     step_config.gamera = &*gamera;
   }
   LoopHooks hooks = TemperatureHooks(step_config);
-  // HIDRA 网格握手（initialize_coupling 的 hidra 三 case）：有对端时 rank 0 发
-  // 7 个包。只发不收；无对端（rank<0）SendHidraGrid 直接返回。
+  // HIDRA grid handshake (three hidra cases of initialize_coupling): rank 0 sends
+  // 7 packets when peer exists. Send-only; SendHidraGrid returns immediately if no peer (rank<0).
   if (remix_link && remix_link->remix != MPI_COMM_NULL) {
     const int hidra_ids[3] = {kTiegcmAppId + kHidraId, kTiegcmAppId + kHidraNId,
                               kTiegcmAppId + kHidraSId};
@@ -913,8 +926,8 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       if (!sent) return std::unexpected(sent.error());
     }
   }
-  // 分阶段计时（与 Fortran 的 timer 汇总同口径）。只在每个 hook 外包一层
-  // steady_clock：调用顺序与数值都不变，0 号秩在收尾时打印。
+  // Per-phase timing (matching Fortran's timer summary). Wraps each hook with
+  // steady_clock only: call order and numerical values are unchanged; rank 0 prints at the end.
   struct PhaseClock {
     double prepare = 0.0;
     double potential = 0.0;
@@ -1134,7 +1147,7 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       need.f107a = !f107a_user;
       need.power = !power_user;
       need.ctpoten = !ctpoten_user;
-      // getgpi 不用用户 Kp；Kp 的派生在下面那块，按 advance.F:292-302。
+      // getgpi does not use user Kp; Kp derivation is handled below per advance.F:292-302.
       need.kp_constant = false;
       auto sampled =
           gpi_table->Sample(cal.year, cal.day, static_cast<int>(secs), need);
@@ -1145,8 +1158,8 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       if (need.ctpoten) live.ctpoten = sampled->ctpoten;
       if (!kp_user) live.kp = sampled->fkp;
     }
-    // advance.F:292-302：给了 Kp（常值、时间序列或 GPI 的 fkp）就派生
-    // 没被用户写死的 power/ctpoten。WEIMER 不派生 power。
+    // advance.F:292-302: when Kp is provided (constant, time series, or GPI fkp),
+    // derive power/ctpoten unless fixed by user. WEIMER does not derive power.
     if (live.kp < 1.0e35) {
       if (!weimer_prefix && !power_user) live.power = HpFromKp(live.kp);
       if (!ctpoten_user) live.ctpoten = CtpotenFromKp(live.kp);
@@ -1194,8 +1207,9 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     }
     return ApplyGeographicElectric(*dynamo_session, stepped);
   };
-  // 回显帧还没跑 pdynamo，这三张面是 0。源历史里的同名场不回读。
-  // dynamo=0 时保持 0，与 init_lbc 之后、pdynamo 之前的写法一致。
+  // Echo frame has not run pdynamo yet, so these three surfaces are 0. Same-named
+  // fields in source history are not read back. With dynamo=0 they stay 0,
+  // matching post-init_lbc / pre-pdynamo behavior.
   Surface gzigm1(lon0, lon1, lat0, lat1);
   Surface gzigm2(lon0, lon1, lat0, lat1);
   Surface gnsrhs(lon0, lon1, lat0, lat1);
@@ -1211,10 +1225,11 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     const PhaseGuard guard{&phases.dynamo, PhaseTime::now()};
     if (dynamo_session) {
       DynamoForcing forcing;
-      // advance.F:292-302：live.ctpoten 已是用户值经时间序列/GPI/Kp 派生后的
-      // 当步值（无派生时就等于 JSON 常值）；不能再以 gpi_table 是否存在为条件
-      // 回退到 JSON 常值，否则无 GPI 文件的 Kp 工况会把 0.0 传给发电机链
-      // （AuroraConsHeelis(0) 给出负椭圆半径，POTEN 全 NaN，2026-10-28 condD/E）。
+      // advance.F:292-302: live.ctpoten already holds the current-step value
+      // after time-series/GPI/Kp derivation (or the JSON constant when
+      // underived); never fall back to the JSON constant based on gpi_table
+      // presence, or a Kp-only run without a GPI file would pass 0.0 to dynamo
+      // (AuroraConsHeelis(0) gives negative oval radius and all-NaN POTEN).
       forcing.ctpoten = potential_kind.weimer01 ? 1.0e36 : live.ctpoten;
       forcing.by_imf = live.by;
       const bool amie_on = amie_table && amie_now.active;
@@ -1261,10 +1276,11 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       }
       BlendNudgeVolume(*nudge, stepped, lon0, lon1, lat0, lat1);
     }
-    // export_mage 的 HIDRA 三 case（advance.F:401）：每步从 itp 读 9 场发给
-    // 对端。只发不收。hidra_live/ranks 全员一致（0 号广播发现结果），全员进
-    // gather（ModelComm 上），仅 0 号 send（ExportHidra 内按 rank==0 判定）。
-    // 不能按 remix_link 有无来守卫——非 cpl 成员的 link 是空的，会分岔。
+    // Three HIDRA cases of export_mage (advance.F:401): read 9 fields from itp
+    // each step and send to peer. Send-only. hidra_live/ranks are consistent
+    // across all ranks (rank 0 broadcasts discovery), so all ranks enter gather
+    // (on ModelComm) while only rank 0 sends (gated on rank==0 inside ExportHidra).
+    // Must not guard on remix_link presence -- non-cpl members have an empty link and would diverge.
     if (hidra_live) {
       for (int h = 0; h < 3; ++h) {
         if (hidra_ranks[h] < 0) continue;
@@ -1286,8 +1302,9 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
   const LowerBoundaries lower{&work.tlbc,    &work.ulbc,    &work.vlbc,
                               &work.tlbc_nm, &work.ulbc_nm, &work.vlbc_nm,
                               &gzigm1,       &gzigm2,       &gnsrhs};
-  // delhist_secs 取第一窗的，后面每帧按命中的窗重填（多窗 interval 可以不同，
-  // 文件头跟本卷实际的写间隔走，与 Fortran 每卷 h%delhsecs 同口径）。
+  // delhist_secs defaults to the first window and is refilled per frame from the
+  // matched window (multi-window intervals may differ; header matches actual
+  // volume write interval, matching Fortran per-volume h%delhsecs).
   HistoryNotes primary_notes{
       static_cast<int>(input.primary.series.front().interval.Seconds()),
       input.forcing.potential_model,
@@ -1309,10 +1326,10 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     notes->dtide = input.tide2;
     notes->sdtide = input.tide;
     notes->joulefac = input.forcing.joulefac;
-    // Fortran hist.F:262-266：GAMERA 构建即 coupled_mage=1；C++ 以配置为准。
+    // Fortran hist.F:262-266: GAMERA build sets coupled_mage=1; C++ follows config.
     notes->coupled_mage = input.physics.gamera ? 1 : 0;
   }
-  // dispose.F:init_dispose：hpss_path 非空时只有 0 号秩建脚本。
+  // dispose.F:init_dispose: only rank 0 creates the script when hpss_path is non-empty.
   std::optional<DisposeScript> dispose;
   if (rank == 0 && !input.hpss_path.empty()) {
     auto opened = DisposeScript::Open(static_cast<int>(::getpid()),
@@ -1341,7 +1358,7 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       const bool f107a_live = ((gpi_table && !input.forcing.f107a_set) ||
                                !input.forcing.f107a_time.empty()) &&
                               istep > 0;
-      // kp_user 也会派生 ctpoten（advance.F:292-302），所以它算动态来源。
+      // kp_user also derives ctpoten (advance.F:292-302), so it counts as a live source.
       const bool ctpoten_live =
           ((gpi_table && !input.forcing.ctpoten_set) ||
            !input.forcing.ctpoten_time.empty() || kp_user) &&
@@ -1349,10 +1366,10 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       notes->f107 = f107_live ? live.f107 : input.forcing.f107;
       notes->f107a = f107a_live ? live.f107a : input.forcing.f107a;
       notes->hpower = live.power;
-      // Kp 只有用户给了常值或时间序列时才写；GPI 的 fkp 只用来派生
-      // power/ctpoten 和给 SAPS，Fortran 的 h%kp 仍是 spval。
+      // Kp is written only when user gives a constant or time series; GPI fkp is
+      // only used to derive power/ctpoten and feed SAPS, leaving Fortran h%kp at spval.
       notes->kp = kp_user ? live.kp : 1.0e36;
-      // AL 没有物理读者；序列在回显帧之后才生效，回显帧写常值或 1e36。
+      // AL has no physics readers; series takes effect after the echo frame (echo writes constant or 1e36).
       notes->al = (input.forcing.al_set ||
                    (!input.forcing.al_time.empty() && istep > 0))
                       ? live.al
@@ -1399,8 +1416,8 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       notes->files.amienh = input.forcing.amienh.string();
       notes->files.amiesh = input.forcing.amiesh.string();
 
-      // aurora_cons 在 advance.F:444 是无条件调用的，历史里的 e1..crit2
-      // 不依赖 physics.aurora。这里用与 ApplyAurora 同一份最终椭圆。
+      // aurora_cons at advance.F:444 is called unconditionally, so e1..crit2 in
+      // history do not depend on physics.aurora. Uses the same final oval as ApplyAurora.
       AuroraForcing aurora_notes;
       aurora_notes.power = live.power;
       aurora_notes.ctpoten = notes->ctpoten;
@@ -1434,7 +1451,7 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
     if (due.primary) {
       const HistoryPlacement placed = PlaceHistoryFrame(
           &primary_cursor, due.new_primary_series, input.primary.max_histories);
-      // 多窗 interval 可以不同：文件头的 delhist_secs 跟本卷实际命中的窗走。
+      // Multi-window intervals may differ: header delhist_secs tracks the matched window.
       if (due.primary_series >= 0) {
         primary_notes.delhist_secs = static_cast<int>(
             input.primary.series[static_cast<std::size_t>(due.primary_series)]
@@ -1449,7 +1466,7 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       if (!wrote) {
         return wrote;
       }
-      // output.F:203-204：每卷落盘后记 hsi put（只有建了脚本才有）。
+      // output.F:203-204: record hsi put after each volume is written (only if script was opened).
       if (dispose) {
         if (auto logged = dispose->Add(
                 HistoryVolumePath(input.primary.output, placed.volume)
@@ -1484,9 +1501,9 @@ std::expected<RunSummary, std::string> RunModel(const Input& input) {
       sources.by = &oplus_magnetic.by;
       sources.bz = &oplus_magnetic.bz;
       sources.bmag = &oplus_magnetic.bmod2;
-      // dyndiag 的 QAMIE1/QWIND1 与 SIGMA1/SIGMA2：只有 amie active 才算过
-      // （dynamics_step 里的 iamie>0 门），算过才挂指针并开总开关；平时都空着，
-      // 写出方按无生产者跳过。
+      // QAMIE1/QWIND1 and SIGMA1/SIGMA2 from dyndiag: computed only when amie is
+      // active (iamie>0 gate in dynamics_step); attach pointers and enable flag
+      // only then, otherwise leave null so writer skips unproduced fields.
       if (amie_table && amie_now.active) {
         sources.qamie_sec = &work.qamie_sec;
         sources.qwind_sec = &work.qwind_sec;

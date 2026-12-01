@@ -7,43 +7,59 @@
 
 namespace tiegcm {
 
-// ESMF 双线性重网格（ESMF 侧是 REGRIDMETHOD_BILINEAR + POLEMETHOD_ALLAVG）在串行全局
-// 数组上的实现，geo→mag 与磁→地理两条生产路径默认都走它（`TIEGCM_OWN_REGRID=0` 退回
-// ESMF 的 apply）。**权重不靠解析公式**：合成源场跑几次整场 apply，从矩里反解出 ESMF
-// 自己的四权重（AttachEsmfWeights / DeriveEsmfWeights），所以与 ESMF 的差在舍入级——
-// 2.5°(144×72)→磁网格(81×97) 七场对照最大相对差 1.7e-11（20 号 §6.96–§6.97）。解析
-// 公式（下面的 (i0,j0,fx,fy)）只在反解不出支撑集的点上当兜底，改定位规则后用
-// `TIEGCM_REGRID_CHECK=1` 复测七场。
+// ESMF bilinear regridding (REGRIDMETHOD_BILINEAR + POLEMETHOD_ALLAVG on the
+// ESMF side) implemented over serial global arrays, used by default for both
+// geo->mag and mag->geo production paths (`TIEGCM_OWN_REGRID=0` falls back to
+// ESMF apply). **Weights do not rely on analytic formulas**: several synthetic
+// source fields are run through full-field apply to invert ESMF's own four
+// weights from moments (AttachEsmfWeights / DeriveEsmfWeights), so differences
+// against ESMF are at rounding level -- 2.5 deg (144x72) -> magnetic grid
+// (81x97) across 7 fields has max relative diff 1.7e-11 (doc 20, sec 6.96-6.97).
+// The analytic formula ((i0,j0,fx,fy) below) serves only as fallback at points
+// whose support cannot be inverted; re-verify all 7 fields with
+// `TIEGCM_REGRID_CHECK=1` if changing placement rules.
 //
-// 坐标是度。二维坐标按 (j-1)*nlon+(i-1) 排，j 从南到北、i 从西到东。
-// 源是规则经纬网时走下标公式；源是曲线网格（磁网格的地理坐标）时在每个
-// 源单元里用牛顿法反求双线性参数。目的点纬向落到源网格之外时按 ESMF 的口径处理：
-// 把源网格想成在 ±90 各补一个「极点结点」，它的值是那条最外纬圈的整圈平均，然后在这个
-// 「最外纬圈两结点 + 两个极点结点」的退化格上取曲面参数——混入整圈平均的份额是那个曲面
-// 参数 t，不是越出量的线性比（差 2e-4，混进场值就是 1e-5 量级，§6.97）。
+// Coordinates are in degrees. 2D coordinates are ordered (j-1)*nlon+(i-1), j
+// south-to-north, i west-to-east. Regular lon-lat sources use index formulas;
+// curvilinear sources (geographic coords of the magnetic grid) solve for the
+// bilinear parameters inside each source cell via Newton's method. When a
+// destination point falls outside the source latitude range, ESMF convention
+// applies: treat the source grid as adding a "pole node" at +-90 deg whose
+// value is the full-ring average of the outermost latitude circle, then evaluate
+// the surface parameter on this degenerate cell ("two nodes on outermost circle
+// + two pole nodes") -- the mixing fraction for the ring average is that
+// surface parameter t, not the linear ratio of overshoot (which differs by
+// 2e-4, causing 1e-5 field errors, sec 6.97).
 struct RegridMap {
   int src_nlon = 0;
   int src_nlat = 0;
   int n_dst = 0;
-  // 每个目的点：pole_row >= 0 表示该点纬向越出源网格，值取 ring_w[d] 倍的源纬圈
-  // 平均加上 (1-ring_w[d]) 倍的「钳到该纬圈后按自己经度插值」；否则只用 i0/j0（0 起）
-  // 与 fx/fy。东邻、北邻在周期经度上回绕。
+  // Per destination point: pole_row >= 0 means the point is outside the source
+  // latitude range, taking ring_w[d] times the source latitude ring average plus
+  // (1-ring_w[d]) times the value clamped to that circle and interpolated in
+  // longitude; otherwise only i0/j0 (0-based) and fx/fy are used. East/north
+  // neighbors wrap periodically in longitude.
   std::vector<int> pole_row;
   std::vector<int> i0, j0;
   std::vector<double> fx, fy;
   std::vector<double> ring_w;
-  // 目的点按行排时的行宽（整球那张图 = out_nlon）。0 表示只有 ApplyRegrid 在用。
+  // Row stride when destination points are row-packed (global map = out_nlon).
+  // 0 indicates only ApplyRegrid is used.
   int dst_nlon = 0;
-  // ESMF 的双线性对曲线目的网格是**按单元**定权的（unfudge 用目的单元的四个角），
-  // 接缝那一列我们按点定位的解析规则复现不了。下面的权重是从 ESMF 路由本身反解出来
-  // 的（AttachEsmfWeights），非空且首个分量有限时优先用它；极圈环平均那些点留 NaN，
-  // 走上面的解析规则。
+  // ESMF bilinear assigns weights **per cell** for curvilinear destination
+  // grids (unfudge uses the four corners of the destination cell), which our
+  // point-located analytic rule cannot reproduce along the seam column. The
+  // weights below are inverted from the ESMF route itself (AttachEsmfWeights);
+  // when non-empty and the first component is finite, they take precedence.
+  // Polar ring-average points remain NaN and fall back to the analytic rule.
   std::vector<std::array<double, 4>> esmf_w;
 };
 
-// 反解权重要的几个合成源场在目的点上的值（每个 n_dst 个，单层）。源场依次取
-// 1、列号、行号、列号×行号、行号平方、列号平方；接缝那一格（i0 是最东一列）的东邻
-// 是第 0 列，列号不连续，所以列号类给两套编码（*_a 用 c，*_b 用 (c+1) mod nlon）。
+// Values at destination points for the synthetic source fields used to invert
+// weights (n_dst values each, single level). Source fields are 1, col index,
+// row index, col*row, row^2, col^2; at the seam cell (i0 is the easternmost
+// column), the east neighbor is column 0, making col index discontinuous, so
+// column-related fields provide two encodings (*_a uses c, *_b uses (c+1) mod nlon).
 struct WeightMoments {
   std::span<const double> one;
   std::span<const double> col_a, col_b;
@@ -53,31 +69,42 @@ struct WeightMoments {
   std::span<const double> colsq_a, colsq_b;
 };
 
-// 用上面那些矩反解每个目的点的四权重 (w00,w10,w11,w01)：在「支撑集恰为
-// (i0..i0+1)×(j0..j0+1)」的假设下前四个闭式可解，两个平方矩当**支撑集检验**（对不上
-// 就说明 ESMF 的支撑不止这四格，那个点退回解析权重）。越出源纬度范围、要走极点结点
-// 规则那批不填，留 NaN。返回成功反解的点数。
+// Invert the four weights (w00,w10,w11,w01) for each destination point from the
+// moments above: under the assumption that the support is exactly
+// (i0..i0+1)x(j0..j0+1), the first four give a closed-form solution, and the
+// two quadratic moments act as a **support check** (a mismatch means ESMF's
+// support is not just these four cells, so that point falls back to analytic
+// weights). Points outside the source latitude range that use the pole-node
+// rule are left unfilled as NaN. Returns the count of successfully inverted points.
 int AttachEsmfWeights(RegridMap* map, const WeightMoments& mom);
 
-// 源是曲线网格（磁网格的地理坐标）时没有可用的定位公式——逐个源单元反查在建图时是
-// 几十秒的量级。这条把支撑集也从矩里推：两个一阶矩的商就是 `i0+fx`、`j0+fy`，取整即
-// 候选格；解出四权重后用两个平方矩检验，不中就再试相邻的候选格与另一种列号编码
-// （接缝那一格只在编码 b 下连续）。要求 `map` 已经填好 src_nlon/src_nlat/n_dst，
-// i0/j0 由这里写。返回**失败**的点数（失败的点 esmf_w 留 NaN，不能用）。
+// When the source is a curvilinear grid (geographic coords of the magnetic
+// grid), no analytic lookup formula exists -- searching source cells one by
+// one takes tens of seconds at map construction. This routine infers the
+// support from moments too: ratios of the two first-order moments give `i0+fx`
+// and `j0+fy`, whose floors yield the candidate cell; after solving for the
+// four weights and checking against the two quadratic moments, mismatches retry
+// adjacent candidate cells and the alternate column encoding (the seam cell is
+// only continuous under encoding b). Requires `map` to already have
+// src_nlon/src_nlat/n_dst set; i0/j0 are written here. Returns the count of
+// **failed** points (failed points keep NaN in esmf_w and cannot be used).
 int DeriveEsmfSupport(RegridMap* map, const WeightMoments& mom);
 
-// src_lon/src_lat 长度 src_nlon*src_nlat。dst 同样按点排，长度 n_dst。
+// src_lon/src_lat have length src_nlon*src_nlat. dst is also ordered by point, length n_dst.
 [[nodiscard]] RegridMap BuildBilinearMap(int src_nlon, int src_nlat,
                                          std::span<const double> src_lon_deg,
                                          std::span<const double> src_lat_deg,
                                          std::span<const double> dst_lon_deg,
                                          std::span<const double> dst_lat_deg);
 
-// 只重网格整球地图上的一个矩形（`ApplyRegridRect`）：目的点用模型口径的 1 起闭区间
-// i/j 指定，行宽取 `map.dst_nlon`；源数组允许带周期列（`src_stride` > src_nlon，
-// 磁网格那份就是 nmlonp1），并且只取第 `k_first` 起的 `nlev_out` 层——目的布局
-// ((j-j_first)*(i_last-i_first+1)+(i-i_first))*nlev_out+k。同一目的点的权重与整域
-// 一致（20 号 §6.72），所以这既省掉整域 apply，也省掉「整场+抽层」那两趟拷贝。
+// Regrid only a rectangle on the global map (`ApplyRegridRect`): destination
+// points are specified by 1-based inclusive model i/j ranges with row stride
+// `map.dst_nlon`; the source array may carry periodic columns (`src_stride` >
+// src_nlon, e.g., nmlonp1 on the magnetic grid), and only `nlev_out` levels
+// starting at `k_first` are extracted -- destination layout is
+// ((j-j_first)*(i_last-i_first+1)+(i-i_first))*nlev_out+k. Weights at a given
+// destination point match the full-domain apply (doc 20, sec 6.72), saving
+// both full-domain apply and the two-pass "full-field + extract-levels" copy.
 void ApplyRegridRect(const RegridMap& map, int src_stride, int src_nlev,
                      int k_first, int nlev_out, int i_first, int i_last,
                      int j_first, int j_last, std::span<const double> src,
@@ -87,8 +114,8 @@ void ApplyRegridRectBatch(const RegridMap& map, int src_stride, int src_nlev,
                           int j_first, int j_last, int nfields,
                           const double* const* srcs, double* const* dsts);
 
-// src 的水平点与地图一致，层 k 最快：((j-1)*nlon+(i-1))*nlev+(k-1)。
-// nlev=1 就是二维。dst 同布局，点数是 map.n_dst。
+// Horizontal points of src match the map, with level k fastest:
+// ((j-1)*nlon+(i-1))*nlev+(k-1). nlev=1 is 2D. dst has the same layout with map.n_dst points.
 void ApplyRegrid(const RegridMap& map, int nlev, std::span<const double> src,
                  std::span<double> dst);
 

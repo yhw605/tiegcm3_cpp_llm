@@ -15,9 +15,9 @@ int RankOf(int rank_lon, int rank_lat, int ntask_lon) {
   return rank_lat * ntask_lon + rank_lon;
 }
 
-// 与 halo.cc 的 RowComm 同一件事：极点交换的行通信域只由分解决定，一个算例里
-// 不变。ExchangePoleHalos3d 每步要走二十多次（oplus 十个子步各两次，再加 prep
-// 与 n2），每次 split+free 都是全体 rank 的集合调用。
+// Same as RowComm in halo.cc: the row communicator for pole exchange depends only on the decomposition
+// and is invariant within a run. ExchangePoleHalos3d runs >20 times per step (twice per oplus substep
+// across 10 substeps, plus prep and n2), and every split+free is a collective call across all ranks.
 MPI_Comm RowComm(const Domain& domain, int ntask_lon, int ntask_lat) {
   static MPI_Comm row = MPI_COMM_NULL;
   static int cached_lon = 0;
@@ -107,9 +107,9 @@ struct DiagHaloSharedState {
   double* base = nullptr;
 };
 
-// 每个 rank 拥有 2(方向) × 2(双缓冲槽) × per_dir_cap 的共享内存接收区。
-// 邻接发送方直接把数据 pack 进接收方的对应槽位，再以 0 字节 MPI_Isend/Irecv/Waitall
-// 通知对方，省掉 MPI 数据载荷拷贝与本端 send_buf。
+// Each rank owns a shared-memory receive region of 2 (directions) x 2 (double-buffer slots) x per_dir_cap.
+// Neighboring senders pack data directly into the receiver's corresponding slot and notify with 0-byte
+// MPI_Isend/Irecv/Waitall, eliminating MPI payload copies and local send_buf.
 double* DiagHaloSharedBase(std::size_t per_dir, int size, int rank,
                            int* out_slot, std::size_t* out_per_dir,
                            MPI_Win* out_win) {
@@ -167,8 +167,8 @@ double* DiagHaloSharedBase(std::size_t per_dir, int size, int rank,
   return st.base;
 }
 
-// mp_bndlats_f3d：每个任务把自己 lat0,lat0+1 交给南邻、lat1-1,lat1 交给北邻，
-// 收回自己的 lat0-2,lat0-1 与 lat1+1,lat1+2。只在内部经度上收发。
+// mp_bndlats_f3d: each task sends its lat0,lat0+1 to south neighbor and lat1-1,lat1 to north neighbor,
+// and receives its lat0-2,lat0-1 and lat1+1,lat1+2. Sends/receives only on interior longitudes.
 void ExchangeLats(const Grid& grid, const Domain& domain, int ntask_lon,
                   int ntask_lat, std::initializer_list<Field<3>*> fields) {
   if (ntask_lat == 1) {
@@ -204,7 +204,7 @@ void ExchangeLats(const Grid& grid, const Domain& domain, int ntask_lon,
                                       &per_dir, &win);
       sh != nullptr) {
     const std::size_t per_rank = per_dir * 8;
-    // dir 0 = from_south (写入 north 邻的 dir 0), dir 1 = from_north (写入 south 邻的 dir 1)
+    // dir 0 = from_south (written to north neighbor's dir 0), dir 1 = from_north (written to south neighbor's dir 1)
     auto slot_ptr = [&](int r, int dir) -> double* {
       return sh + static_cast<std::size_t>(r) * per_rank +
              static_cast<std::size_t>(slot_idx * 2 + dir) * per_dir;
@@ -295,8 +295,9 @@ void ExchangeLats(const Grid& grid, const Domain& domain, int ntask_lon,
 
   pack(&send_south, domain.Lat0());
   pack(&send_north, domain.Lat1() - 1);
-  // 两次串行 Sendrecv 并成一次 Waitall：四个方向同时在途，省一次握手延迟。
-  // 字节、标签、收发配对与原来逐字相同 ⇒ 逐位一致；unpack 仍在 Wait 之后。
+  // Merge two serial Sendrecvs into one Waitall: all four directions are in-flight concurrently, saving one
+  // handshake latency. Bytes, tags, and send/recv pairings are verbatim identical => bitwise identical;
+  // unpack still happens after Wait.
   MPI_Request lat_reqs[4];
   MPI_Isend(send_south.data(), count, MPI_DOUBLE, south, 51, ModelComm(),
             &lat_reqs[0]);
@@ -316,9 +317,9 @@ void ExchangeLats(const Grid& grid, const Domain& domain, int ntask_lon,
   }
 }
 
-// mp_bndlons_f3d：同样的形状，但转置到经度方向，且在 lat0-2:lat1+2 整段上收发。
-// 全局东西端的 lat 晕区列由经度周期点负责，这里 i0==1 与 i1==nlonp4 的一侧
-// 不写，对应 Fortran 里与 dummy（MPI_PROC_NULL）任务通信的说法。
+// mp_bndlons_f3d: same shape, transposed to the longitude direction and exchanged over the full lat0-2:lat1+2
+// range. Global east/west end lat halo columns are handled by longitude periodic points, so the i0==1
+// and i1==nlonp4 sides are not written, matching Fortran's convention of communicating with a dummy (MPI_PROC_NULL) task.
 void ExchangeLons(const Grid& grid, const Domain& domain, int ntask_lon,
                   int ntask_lat, std::initializer_list<Field<3>*> fields) {
   if (ntask_lon == 1) {
@@ -443,7 +444,7 @@ void ExchangeLons(const Grid& grid, const Domain& domain, int ntask_lon,
 
   pack(&send_west, domain.Lon0());
   pack(&send_east, domain.Lon1() - 1);
-  // 同上：两次串行 Sendrecv 并成一次 Waitall，省一次握手延迟，逐位一致。
+  // Same as above: merge two serial Sendrecvs into one Waitall, saving one handshake latency, bitwise identical.
   MPI_Request lon_reqs[4];
   MPI_Isend(send_west.data(), count, MPI_DOUBLE, west, 53, ModelComm(),
             &lon_reqs[0]);
@@ -463,9 +464,9 @@ void ExchangeLons(const Grid& grid, const Domain& domain, int ntask_lon,
   }
 }
 
-// mp_polelats_f3d 的跨极搬运：把内部两行（南带 1,2；北带 nlat-1,nlat）在整个
-// 经度行上收集，再按对面经度写进自己的最外两圈。填法与 halo.cc 的 FillOnePole
-// 一致，只是没有时间维、三维诊断的 polesign 恒为 +1。
+// Cross-pole transfer for mp_polelats_f3d: gather the two interior rows (south band 1,2; north band nlat-1,nlat)
+// across the entire longitude row, then write them into each rank's two outermost rings at opposite longitudes.
+// Fill pattern matches FillOnePole in halo.cc, except without time dimension and 3D diagnostics always have polesign = +1.
 void FillPoleRows(const Grid& grid, const Domain& domain, MPI_Comm row,
                   int ntask_lon, int source_j0, int dest_first, int dest_second,
                   std::initializer_list<Field<3>*> fields) {
@@ -553,13 +554,13 @@ void FillPoleRows(const Grid& grid, const Domain& domain, MPI_Comm row,
   }
 }
 
-// mp_periodic_f3d/f2d 的共同骨架。at(s, i, j) 返回一个可写单元，s 是
-// 0..cells_per_row-1 的「层」（二维时只有一个），i 是模型经度，j 是纬度。
+// Common skeleton for mp_periodic_f3d/f2d. at(s, i, j) returns a writable cell, where s is the "level"
+// in 0..cells_per_row-1 (only 1 for 2D), i is model longitude, and j is latitude.
 //
-// np=1 走 mpi.F:2940-2947 那一段就地抄：f(1:2) <- f(nlon+1:nlon+2)、
-// f(nlonp4-1:nlonp4) <- f(3:4)。np>1 时只有最东与最西两个任务动手
-//（mpi.F:2954），西端发自己的 3、4 两列、收对面的 nlonp4-3、nlonp4-2，东端
-// 相反。收发各一列两行，所以 count 与 halo.cc 的 PeriodicLongitude 同形。
+// np=1 takes the in-place copy from mpi.F:2940-2947: f(1:2) <- f(nlon+1:nlon+2),
+// f(nlonp4-1:nlonp4) <- f(3:4). For np>1 only the westernmost and easternmost tasks act
+// (mpi.F:2954): west sends its columns 3,4 and receives nlonp4-3,nlonp4-2 from the peer; east does
+// the opposite. Each exchanges two rows per column, so count has the same shape as PeriodicLongitude in halo.cc.
 template <typename At>
 void PeriodicSwap(const Grid& grid, const Domain& domain, int ntask_lon,
                   int cells_per_row, int lat0, int lat1, At at) {
@@ -625,8 +626,8 @@ void ExchangeHalo3d(const Grid& grid, const Domain& domain, int ntask_lon,
 void ExchangePoleHalos3d(const Grid& grid, const Domain& domain, int ntask_lon,
                          int ntask_lat,
                          std::initializer_list<Field<3>*> fields) {
-  // 行通信域是全体 rank 上的集合对象，不在极带的 rank 也要拿到同一份缓存
-  //（mpi.F:2321 的早退只跳过填数，不能跳过这次 split）。缓存之后这里不再 free。
+  // RowComm is a collective object on all ranks; ranks outside the polar bands must also obtain the same
+  // cached communicator (the early return at mpi.F:2321 only skips filling, not this split). Once cached, it is no longer freed.
   const bool south_edge = domain.RankLat() == 0;
   const bool north_edge = domain.RankLat() + 1 == ntask_lat;
   const MPI_Comm row = RowComm(domain, ntask_lon, ntask_lat);
@@ -653,7 +654,7 @@ void ExchangeCrossHaloWidth1_3d(const Grid& grid, const Domain& domain,
   const std::size_t col_bytes = static_cast<std::size_t>(nlev) * sizeof(double);
 
   if (size <= 1) {
-    // 串行时只填南北极各 1 行（j=0 <- j=1, j=nlat+1 <- j=nlat）。
+    // Serial case fills only 1 row at each pole (j=0 <- j=1, j=nlat+1 <- j=nlat).
     for (int i = i0; i <= i1; ++i) {
       const PolarSource src = PolarSourceOf(i, nlonp4, 1);
       std::memcpy(field->ColumnK(1, nlev, i, 0).data(),
@@ -664,8 +665,8 @@ void ExchangeCrossHaloWidth1_3d(const Grid& grid, const Domain& domain,
     return;
   }
 
-  // 共享窗口：每 rank 5 段 × 4 槽（dir 0=from_south, 1=from_north, 2=from_west,
-  // 3=from_east, 4=pole_row），每段容量 max(max_lon, max_lat) * nlev。
+  // Shared window: 5 segments x 4 slots per rank (dir 0=from_south, 1=from_north, 2=from_west,
+  // 3=from_east, 4=pole_row), each segment with capacity max(max_lon, max_lat) * nlev.
   struct CrossSharedState {
     MPI_Win win = MPI_WIN_NULL;
     std::size_t seg_cap = 0;
@@ -786,7 +787,7 @@ void ExchangeCrossHaloWidth1_3d(const Grid& grid, const Domain& domain,
       dst += nlev;
     }
   }
-  // 极带把极行（南 j=1，北 j=nlat）写进自己的 dir=4 供同行对跖秩直读。
+  // Polar bands write their pole row (south j=1, north j=nlat) into their own dir=4 for direct reads by antipodal ranks in the same row.
   if (south_edge) {
     double* dst = seg_ptr(rank, 4);
     for (int i = i0; i <= i1; ++i) {
@@ -871,7 +872,7 @@ void ExchangeCrossHaloWidth1_3d(const Grid& grid, const Domain& domain,
   }
   if (north_edge) {
     if (south_edge) {
-      // ntask_lat == 1 且 ntask_lon > 1 罕见情形：再走一次极行。
+      // Rare case ntask_lat == 1 and ntask_lon > 1: run pole rows once more.
       const MPI_Comm row = RowComm(domain, ntask_lon, ntask_lat);
       FillPoleRows(grid, domain, row, ntask_lon, nlat - 1, nlat + 2, nlat + 1,
                    {field});
@@ -907,8 +908,8 @@ void ExchangePoleAndHalo3d(const Grid& grid, const Domain& domain,
     return;
   }
 
-  // 同节点共享内存：把极行（南 1,2 / 北 nlat-1,nlat）与 ±2 纬向发送同时写进共享窗口，
-  // 用一次 MPI_Waitall 同时完成极行与纬向握手，省掉极行独立 MPI_Barrier(row)。
+  // Intra-node shared memory: write both pole rows (south 1,2 / north nlat-1,nlat) and ±2 latitudinal
+  // sends into the shared window, completing pole-row and latitudinal handshakes in one MPI_Waitall and saving a separate MPI_Barrier(row).
   const std::size_t nfields = fields.size();
   const std::size_t max_lon =
       static_cast<std::size_t>((nlonp4 + ntask_lon - 1) / ntask_lon + 1);
@@ -917,7 +918,7 @@ void ExchangePoleAndHalo3d(const Grid& grid, const Domain& domain,
   const std::size_t per_dir_need =
       static_cast<std::size_t>(nlev) * std::max(max_lon, max_lat) * 2 * nfields;
 
-  // 借用独立共享窗口（每 rank 3 段 × 4 槽：0=from_south, 1=from_north, 2=pole_rows）。
+  // Separate shared window (3 segments x 4 slots per rank: 0=from_south, 1=from_north, 2=pole_rows).
   struct PoleLatSharedState {
     MPI_Win win = MPI_WIN_NULL;
     std::size_t seg_cap = 0;
@@ -1083,7 +1084,7 @@ void ExchangePoleAndHalo3d(const Grid& grid, const Domain& domain,
     }
   }
 
-  // 经向交换（含角点与极行，lat0-2..lat1+2）。
+  // Longitudinal exchange (including corner points and pole rows, lat0-2..lat1+2).
   ExchangeLons(grid, domain, ntask_lon, ntask_lat, fields);
 }
 

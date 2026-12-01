@@ -49,7 +49,8 @@ void Lint1(int nx, const double* p, int mx, double* q, const int* ix,
   (void)nx;
 }
 
-// rgrd2.F 的 intpol=(1,1)。工作数组按指针复用，结果与每次重算两行相同。
+// rgrd2.F with intpol=(1,1). Work arrays are reused via pointers; results match
+// recomputing the two rows each time.
 std::expected<void, std::string> Rgrd2Linear(int nx, int ny, const double* x,
                                              const double* y, const double* p,
                                              int mx, int my, const double* xx,
@@ -146,7 +147,8 @@ struct Blend {
   double pcp = 0;
 };
 
-// iset0 是扫描前的初值。南半球用最后一帧，北半球用 0（随后若仍是 0 就改成 1）。
+// iset0 is the initial value before scanning: last frame for SH, 0 for NH
+// (later clamped to 1 if still 0).
 Blend BlendHemisphere(AmieHemisphere* hem, const std::vector<int>& jday,
                       int model_day, double model_ut, int ibkg, int iset0) {
   Blend out;
@@ -378,7 +380,7 @@ std::expected<AmieTable, std::string> LoadAmie(
        table.north.latp1 != table.south.latp1)) {
     return std::unexpected("AMIE 两半球的 lon/lat 不一致");
   }
-  // init_amie 先读北半球再读南半球，ithmx/jday/year 以最后一次为准。
+  // init_amie reads NH then SH; ithmx/jday/year come from the last file read.
   const AmieHemisphere& grid = table.has_south ? table.south : table.north;
   table.lonp1 = grid.lonp1;
   table.latp1 = grid.latp1;

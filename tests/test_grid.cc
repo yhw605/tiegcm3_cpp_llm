@@ -1,5 +1,5 @@
-// 网格/坐标与两份历史文件（主、副）的维度、坐标、变量、mtime 对照。
-// 依赖 config.json 与其引用的历史 NetCDF；缺任一文件时跳过。
+// Compare grid/coordinates against primary and secondary history file dimensions,
+// coordinates, variables, and mtime. Requires config.json and the referenced history NetCDFs; skips if any file is missing.
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -28,7 +28,7 @@ using tiegcm::testing::ReadDoubleVariable;
 using tiegcm::testing::ReadIntVariable;
 using tiegcm::testing::VariableId;
 
-// 打开 config 与两份历史；任一缺失即 GTEST_SKIP。
+// Open config and both histories; GTEST_SKIP if any is missing.
 class HistoryFixture : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -44,7 +44,7 @@ class HistoryFixture : public ::testing::Test {
     if (!secondary_->Ok()) GTEST_SKIP() << secondary_->Error();
   }
 
-  // 坐标逐点与 Grid 比对，容差 kCoordinateTolerance；断言并返回最大偏差。
+  // Compare coordinates pointwise against Grid within kCoordinateTolerance; assert and return max deviation.
   template <typename ExpectedAt>
   void ExpectCoordinate(const NetcdfFile& file, const char* name, int count,
                         ExpectedAt expected_at) {
@@ -97,7 +97,7 @@ TEST_F(HistoryFixture, PrimaryDimensionsMatchGrid) {
   ExpectDimension(*primary_, "lat", grid.Nlat(), true);
   ExpectDimension(*primary_, "lev", grid.Nlevp1(), true);
   ExpectDimension(*primary_, "ilev", grid.Nlevp1(), true);
-  // 磁维度是可选的：存在即应等于网格磁值。
+  // Magnetic dimensions are optional: if present, they must equal the grid's magnetic values.
   ExpectDimension(*primary_, "mlon", grid.Nmlonp1(), false);
   ExpectDimension(*primary_, "mlat", grid.Nmlat(), false);
   ExpectDimension(*primary_, "mlev", grid.Nmlevp1(), false);

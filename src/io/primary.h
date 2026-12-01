@@ -13,21 +13,27 @@
 
 namespace tiegcm {
 
-// 把各秩的时间层 `time_level` 上的内部格点写成主历史的一帧：0 号秩建/开文件并
-// 收齐整圈，其余秩把各自的条带发过去。**帧号不保存在这里**——它取自文件自己的
-// `time` 维长度，所以同一个文件按次序调用两次就得到两帧。
+// Write interior grid points at `time_level` from all ranks as one frame of the
+// primary history: rank 0 creates/opens the file and gathers the full ring,
+// while other ranks send their strips. **The frame index is not stored here**—it
+// comes from the file's `time` dimension length, so calling this twice on the
+// same file sequentially yields two frames.
 //
-// `time_level` 必须由调用方给，不能在这里替它决定。口径来自 Fortran 的原文注释
-//（[`advance.F:143-144`](../../../tiegcm/src/advance.F)）：「Source was read into
-// data(:,:,:,itp), and output always writes from data(:,:,:,itc)」——写出永远读
-// `itc`，而源场那一帧是靠回显前后的两次交换（145-147 与 178-181）凑出来的。C++ 侧
-// 不做那个交换戏法：`ReadSource` 填 `itp`，于是第 0 帧读 `itp`、步帧读 `itc`，两个
-// 时刻各读自己那一层。写死成任何一个都会在多步时出错：读 `itp` 会让整份历史系统性
-// 晚一步，而单步测试结构上看不见这件事（唯一被写过的一帧就是回显帧）。
+// `time_level` must be supplied by the caller rather than chosen here. Per the
+// original Fortran comment ([`advance.F:143-144`](../../../tiegcm/src/advance.F)):
+// "Source was read into data(:,:,:,itp), and output always writes from
+// data(:,:,:,itc)"—output always reads `itc`, and the source-field frame is
+// arranged by swapping twice around the echo output (145-147 and 178-181).
+// C++ skips that swap trick: `ReadSource` fills `itp`, so frame 0 reads `itp`
+// and step frames read `itc`, each time reading its own level. Hardcoding
+// either one breaks multi-step runs: reading `itp` shifts the entire history
+// systematically late by one step, which is structurally invisible in
+// single-step tests (where the only written frame is the echo frame).
 //
-// `new_series` 对应 Fortran 的 `newseries_prim`：真则重建文件并写坐标/定义变量，
-// 假则以写模式打开既有文件追加一帧（变量名不在文件里就算错）。名字表的顺序在所有
-// 秩上必须相同。
+// `new_series` corresponds to Fortran `newseries_prim`: if true, recreate the
+// file and write coordinates/variable definitions; if false, open the existing
+// file in write mode and append one frame (missing variable names are an
+// error). The variable name list order must match across all ranks.
 std::expected<void, std::string> WritePrimaryFrame(
     const std::filesystem::path& path, const Grid& grid, const Domain& domain,
     int ntask_lon, int ntask_lat, ModelTime when,

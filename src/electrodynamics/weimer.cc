@@ -16,7 +16,7 @@ double Sind(double deg) { return std::sin(deg * kD2r); }
 double Cosd(double deg) { return std::cos(deg * kD2r); }
 double Asind(double x) { return kR2d * std::asin(x); }
 
-// 把角度调到 [0,360)。对应 adjust。
+// Wrap angle into [0, 360). Matches Fortran adjust.
 void Adjust(double* angle) {
   while (*angle < 0.0) *angle += 360.0;
   while (*angle >= 360.0) *angle -= 360.0;
@@ -43,7 +43,7 @@ int Julday(int mm, int id, int iyyy_in) {
   return jd;
 }
 
-// 对应 lngamma（Numerical Recipes gammln）。
+// Matches lngamma (Numerical Recipes gammln).
 double LnGamma(double xx) {
   static const double cof[6] = {76.18009172947146,  -86.50532032941677,
                                 24.01409824083091,  -1.231739572450155,
@@ -67,7 +67,7 @@ double Factorial(int n) {
   return f;
 }
 
-// value_locate：返回满足 vec[i-1] <= val <= vec[i] 的 1-based 索引。
+// value_locate: return 1-based index i such that vec[i-1] <= val <= vec[i].
 int ValueLocate(const double* vec, int n, double val) {
   if (val < vec[0]) return 0;
   if (val > vec[n - 1]) return n;
@@ -76,8 +76,8 @@ int ValueLocate(const double* vec, int n, double val) {
   return 0;
 }
 
-// interpol_quad：IDL interpol(/quadratic) 的逐点二次插值。v,x 长度 nx==nv，
-// u 为待插值点。对应 interpol_quad（单点版本）。
+// interpol_quad: pointwise quadratic interpolation matching IDL interpol(/quadratic).
+// v, x have length nx==nv; u is the target point (single-point variant).
 double InterpQuad(const double* v, const double* x, int nx, double u) {
   int ix = ValueLocate(x, nx, u);
   if (ix <= 1) ix = 2;         // bae 01/28/14
@@ -89,7 +89,7 @@ double InterpQuad(const double* v, const double* x, int nx, double u) {
          v2 * (u - x0) * (u - x1) / ((x2 - x0) * (x2 - x1));
 }
 
-// NetCDF 读取辅助。
+// NetCDF read helpers.
 int ReadVarDouble(int ncid, const char* name, double* buf) {
   int varid = -1;
   if (nc_inq_varid(ncid, name, &varid) != NC_NOERR) return -1;
@@ -122,7 +122,7 @@ std::expected<WeimerCoeffs, std::string> LoadWeimerCoeffs(
     return std::expected<WeimerCoeffs, std::string>(std::unexpected(std::string(msg)));
   };
 
-  // 维度校验。
+  // Dimension checks.
   if (DimLen(ncid, "na") != kWeiNa) return fail("wei05sc: na 维度不符");
   if (DimLen(ncid, "nex") != kWeiNex) return fail("wei05sc: nex 维度不符");
   if (DimLen(ncid, "n1_scha") != kWeiN1Scha) return fail("wei05sc: n1_scha 不符");
@@ -188,7 +188,7 @@ void WeimerModel::Cvt2md(int iyear, int nda, int* mon, int* day) {
 }
 
 double WeimerModel::DipoleTiltDeg(int iyr, int imo, int ida, double ut_hr) {
-  // 偶极参数（1980 历元）。
+  // Dipole parameters (1980 epoch).
   const double th0 = 11.19, ph0 = -70.76;
   int iy = iyr;
   if (iy < 1900) iy = 1900 + iy;
@@ -208,7 +208,7 @@ double WeimerModel::DipoleTiltDeg(int iyr, int imo, int ida, double ut_hr) {
   double sunlon = lamd + (1.915 - 0.0048 * t0) * Sind(ma) + 0.020 * Sind(2.0 * ma);
   Adjust(&sunlon);
 
-  // CX(1..5) = gmstd, eclip, sunlon, th0, ph0。
+  // CX(1..5) = gmstd, eclip, sunlon, th0, ph0.
   const double cx[5] = {gmstd, eclip, sunlon, th0, ph0};
   double st[6], ct[6];
   for (int i = 0; i < 5; ++i) {
@@ -216,7 +216,7 @@ double WeimerModel::DipoleTiltDeg(int iyr, int imo, int ida, double ut_hr) {
     ct[i] = Cosd(cx[i]);
   }
 
-  // AM(:,:,K) 用 3x3 数组表示，索引 [K]。
+  // AM(:,:,K) represented as 3x3 array.
   auto M = [](double* m, int i, int j, double v) { m[(i)*3 + (j)] = v; };
   double gsegei[9], geigeo[9], gseggeo[9], geomag[9], gsemag[9];
 
@@ -253,7 +253,7 @@ void WeimerModel::SetBoundary(double angle_deg, double bt, double tilt_deg,
   const double xc = 4.2;
   const double theta = xc * deg2rad_;
   const double ct = std::cos(theta), st = std::sin(theta);
-  // tmat 行主序（Fortran tmat(1,:)=(/ct,0,st/) 等）。
+  // tmat in row-major order (Fortran tmat(1,:)=(/ct,0,st/), etc.).
   tmat_ = {ct, 0.0, st, 0.0, 1.0, 0.0, -st, 0.0, ct};
 
   const double swp = swden * swvel * swvel * 1.6726e-6;
@@ -267,7 +267,7 @@ void WeimerModel::SetBoundary(double angle_deg, double bt, double tilt_deg,
   const double x[kWeiNa] = {1.0, cosa, btx, btx * cosa, swvel, swp};
   bndyfitr_ = 0.0;
   for (int i = 0; i < kWeiNa; ++i) bndyfitr_ += x[i] * c_.bndya[i];
-  (void)tilt_deg;  // setboundary 未直接使用 tilt（保留签名与 Fortran 一致）。
+  (void)tilt_deg;  // tilt is unused in setboundary (signature kept to match Fortran).
 }
 
 void WeimerModel::SetModel(double angle_deg, double bt, double tilt_deg,
@@ -318,7 +318,7 @@ double WeimerModel::NkmLookup(int k, int m, double th0) const {
   if (th0 == 90.0) return static_cast<double>(k);
   const int kk = k + 1, mm = m + 1;
   double out = 0.0;
-  // 越界保护（实际 kk<=maxk_scha、mm<=maxm_scha，通常不触发）。
+  // Bounds guard (normally kk<=maxk_scha and mm<=maxm_scha, so rarely triggered).
   if (kk > c_.maxk_scha) {
     std::vector<double> col(kWeiN3Scha);
     for (int i3 = 1; i3 <= kWeiN3Scha; ++i3) col[i3 - 1] = c_.Allnkm(c_.maxk_scha, mm, i3);
@@ -335,7 +335,7 @@ double WeimerModel::NkmLookup(int k, int m, double th0) const {
   return out;
 }
 
-// pm_n：SCHA 版关联勒让德 Pmn，写入 plmtable 列（长度 tablesize）。
+// pm_n: SCHA associated Legendre Pmn, written into a plmtable column (length tablesize).
 static void PmN(int m, double r, const double* cth, int tablesize,
                 double* plmcol) {
   std::vector<double> a(tablesize), table(tablesize);
@@ -398,7 +398,7 @@ void WeimerModel::EnsureTable() const {
             static_cast<std::size_t>(j - 1) * kWeiMaxTable);
     skip = false;
     if (m != 0 && c_.ab[j - 1] > 0) {
-      // Fortran 只复制第 1 行；后续 eval 循环会跳过 j+1 列，故仅同步 nlms。
+      // Fortran copies only row 1; subsequent eval loops skip column j+1, so only nlms is synced.
       plmtable_[static_cast<std::size_t>(j) * kWeiMaxTable + 0] =
           plmtable_[static_cast<std::size_t>(j - 1) * kWeiMaxTable + 0];
       nlms_[j] = nlms_[j - 1];
@@ -422,7 +422,7 @@ void WeimerModel::DoRotation(double lat_deg, double lon_deg, double* latout,
   const double sf = std::sin(lonr), cf = std::cos(lonr);
   const double a = ctc * cf, b = ctc * sf;
   double pos[3];
-  // pos(i) = tmat(1,i)*a + tmat(2,i)*b + tmat(3,i)*stc（Fortran 1-based 行）。
+  // pos(i) = tmat(1,i)*a + tmat(2,i)*b + tmat(3,i)*stc (Fortran 1-based rows).
   for (int i = 0; i < 3; ++i)
     pos[i] = tmat_[0*3+i] * a + tmat_[1*3+i] * b + tmat_[2*3+i] * stc;
   *latout = std::asin(pos[2]) * rad2deg_;

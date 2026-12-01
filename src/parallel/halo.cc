@@ -12,9 +12,9 @@
 
 namespace tiegcm {
 
-// FillHalos 的四步分段（TIEGCM_PHASE_TIMING=1）。np16 下 `prep` 与 `oplus` 里的
-// halo1/halo2/halo 三格合计 ≈0.09 秒/步，不切开就不知道是极区、纬向、经向还是
-// 周期列那一趟。
+// Four phases of FillHalos (TIEGCM_PHASE_TIMING=1). At np16, the three halo calls
+// (halo1/halo2/halo in prep and oplus) total ~0.09 s/step; splitting them identifies
+// whether the cost is in pole, lat, lon, or periodic columns.
 PhaseProbe g_halo_probe("halo", {"pole", "lat", "lon", "periodic"});
 
 namespace {
@@ -25,11 +25,11 @@ struct NamedField {
   double pole_sign;
 };
 
-// 「同一纬带」的 communicator：极点那两趟要在它上面做。原来每次 FillHalos 都
-// MPI_Comm_split 一个新的、用完再 free——np16 每步三次 FillHalos × 16 个 rank 就是
-// 96 个通信域的建与拆，而 [halo] 的 pole 那 0.010 秒/调用 的大头正是它（打包+一次
-// Allgather+一次 Allgatherv 只搬 1.2/4.7 MB）。分解在一个算例里不变，所以按
-// (ntask_lon, ntask_lat) 缓存复用；换分解时把旧的 free 掉重建。
+// Communicator for tasks sharing the same latitude band, used by the two polar passes.
+// Previously each FillHalos call created a new communicator via MPI_Comm_split and freed it
+// (3 FillHalos * 16 ranks = 96 comm creates/frees per step at np16), which dominated the
+// 0.010 s/call cost of [halo] pole (pack + one Allgather + one Allgatherv move only 1.2/4.7 MB).
+// Since decomposition is fixed within a run, cache by (ntask_lon, ntask_lat) and free/rebuild on change.
 MPI_Comm RowComm(const Domain& domain, const int ntask_lon,
                  const int ntask_lat) {
   static MPI_Comm row = MPI_COMM_NULL;
@@ -355,9 +355,10 @@ void ExchangeLongitude(const Grid& grid, const Domain& domain, int ntask_lon,
   }
 
   const int count = per_column * 2 * static_cast<int>(fields->size());
-  // 打包缓冲按步复用。np=16、36 个场时每条是 0.6 MB，四次交换调用就是几 MB 的
-  // 新页 + 零初始化，而每一格都会被打包循环覆写（20 号 §6.52 在 magpres 上量到
-  // 的就是同一笔开销）。resize 只在长度变长时补零，长度不变时一个字节都不多写。
+  // Reuse packing buffers across steps. At np=16 with 36 fields each buffer is 0.6 MB;
+  // four exchanges per call would otherwise allocate and zero-initialize several MB of fresh
+  // pages, only for every entry to be overwritten by packing (same overhead as measured on
+  // magpres in doc 20 §6.52). resize only zero-fills when growing, touching zero bytes otherwise.
   static thread_local std::vector<double> send_west, send_east, recv_west,
       recv_east;
   send_west.resize(static_cast<size_t>(count));
@@ -538,8 +539,9 @@ void ExchangeLatitude(const Grid& grid, const Domain& domain, int ntask_lon,
   };
   pack_rows(&send_south, domain.Lat0());
   pack_rows(&send_north, domain.Lat1() - 1);
-  // 两次串行 Sendrecv 并成一次 Waitall：四个方向同时在途，省一次握手延迟。
-  // 字节、标签、收发配对与原来逐字相同 ⇒ 逐位一致；unpack 仍在 Wait 之后。
+  // Merge two sequential Sendrecvs into one Waitall: all four directions are in flight
+  // simultaneously, saving one handshake latency. Byte counts, tags, and send/recv pairs
+  // are verbatim identical => bit-identical; unpacking still runs after Wait.
   MPI_Request lat_reqs[4];
   MPI_Isend(send_south.data(), count, MPI_DOUBLE, south, 31, ModelComm(),
             &lat_reqs[0]);

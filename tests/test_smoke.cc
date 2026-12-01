@@ -1,9 +1,10 @@
-// Google Test 管线冒烟测试。
+// Google Test pipeline smoke test.
 //
-// 目的：验证 find_package(GTest) + gtest_discover_tests + 与项目库
-// （tiegcm::electrodynamics，含 Fortran/NetCDF/MKL 链接）在 C++23 下共存。
-// 今后所有新增测试都按这个模式写（见 cpp/tests/CMakeLists.txt 的 tiegcm_add_gtest）。
-// 这不是对 PotentialSolver 的完整验证——完整验证在 cpp/src/check_potential.cc。
+// Purpose: verify find_package(GTest) + gtest_discover_tests + coexistence
+// with project libraries (tiegcm::electrodynamics, including Fortran/NetCDF/MKL
+// linkage) under C++23. All new tests should follow this pattern (see
+// tiegcm_add_gtest in cpp/tests/CMakeLists.txt). This is not a full validation
+// of PotentialSolver — full validation lives in cpp/src/check_potential.cc.
 
 #include <gtest/gtest.h>
 
@@ -14,7 +15,8 @@
 
 namespace {
 
-// 构造一个 nmlon x nmlat0 的对角占优 9 点系统（赤道行 South 槽折叠为 0）。
+// Construct a diagonally dominant nmlon x nmlat0 9-point system (South slot
+// on the equator row folded to 0).
 tiegcm::PotentialSystem MakeDominantSystem(int nmlon, int nmlat0) {
   tiegcm::PotentialSystem s;
   s.nmlon = nmlon;
@@ -27,18 +29,18 @@ tiegcm::PotentialSystem MakeDominantSystem(int nmlon, int nmlat0) {
     for (int i = 0; i < nmlon; ++i) {
       const std::size_t base = (static_cast<std::size_t>(j) * nmlon + i) * 9;
       if (j == nmlat0 - 1) {
-        s.cofum[base + 8] = 1.0;  // 极行 Dirichlet，内容会被覆盖。
+        s.cofum[base + 8] = 1.0;  // Pole row Dirichlet; overwritten below.
         s.pole_phi[i] = 3.0 + i;
         continue;
       }
       double sum = 0.0;
       for (int slot = 0; slot < 8; ++slot) {
         const int dj = (slot == 0 || slot == 4 || slot == 8) ? 0 : (slot < 4 ? 1 : -1);
-        if (j + dj < 0 || j + dj >= nmlat0) continue;  // 赤道行 South 邻居不计入。
+        if (j + dj < 0 || j + dj >= nmlat0) continue;  // Omit South neighbor on equator row.
         s.cofum[base + slot] = 1.0;
         sum += 1.0;
       }
-      s.cofum[base + 8] = -sum - 2.0;  // 严格对角占优，中心为负。
+      s.cofum[base + 8] = -sum - 2.0;  // Strictly diagonally dominant; negative center.
       s.rhs[static_cast<std::size_t>(j) * nmlon + i] = 0.5;
     }
   }
@@ -63,7 +65,7 @@ TEST(PotentialSolverSmoke, SolveReturnsCorrectlySizedMirroredField) {
   const int nmlat = 2 * nmlat0 - 1;
   EXPECT_EQ(sol->phi_full.size(), static_cast<std::size_t>(nmlon) * nmlat);
 
-  // 北极行应精确等于 Dirichlet 值。
+  // North pole row should match the Dirichlet values exactly.
   for (int i = 0; i < nmlon; ++i) {
     EXPECT_NEAR(sol->phi[static_cast<std::size_t>(nmlat0 - 1) * nmlon + i],
                 sys.pole_phi[i], 1e-12);

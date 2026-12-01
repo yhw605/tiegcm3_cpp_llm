@@ -1,10 +1,14 @@
-// IGRF 系数表的等价性：C++ 从官方系数文件重建 apex 的 gb/gv，逐系数比对
-// tiegcm/src/apex.F90::cofrm 写死那张表的输出。换 IGRF 世代时这条测试是门禁。
+// IGRF coefficient table equivalence: C++ reconstructs apex gb/gv from the
+// official coefficient file and compares coefficient-by-coefficient against the
+// hardcoded table in tiegcm/src/apex.F90::cofrm. Acts as a gate when updating
+// the IGRF generation.
 //
-// 必须说明的一处精度差：apex 的 DGRF-2020 列只抄到 0.1 nT，而且不是严格四舍五入
-// （官方 g(2,2)=1676.85 抄成 1676.8、g(10,1)=-6.25 抄成 -6.2，共 5 项差 0.1 nT），
-// 2025 列与长期变化列则与官方逐字一致。所以 2015.0 以前两边应逐位可比；之后
-// 差值来自 apex 自己的数据精度，并被 apex 的高阶归一化因子放大到 gb 尺度。
+// Known precision difference: apex's DGRF-2020 column is copied only to 0.1 nT
+// and not strictly rounded (official g(2,2)=1676.85 becomes 1676.8,
+// g(10,1)=-6.25 becomes -6.2; 5 entries differ by 0.1 nT), while 2025 and SV
+// columns match the official file verbatim. Thus both sides should be bit-comparable
+// up to 2015.0; afterward, differences come from apex's own table precision and
+// get amplified by apex's high-degree normalization factors to the gb scale.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -19,7 +23,7 @@
 #include "test_data.h"
 
 extern "C" {
-// cpp/fortran/cofrm_ref.F90：把 apex::cofrm 的 gb/gv 原样拷出来。
+// cpp/fortran/cofrm_ref.F90: copies out apex::cofrm's gb/gv verbatim.
 void tiegcm_cofrm(double date, double* gb, double* gv, int ncoef);
 void tiegcm_cofrm_ncoef(int* ncoef);
 }
@@ -32,11 +36,12 @@ using tiegcm::kApexCoefSize;
 using tiegcm::kApexMaxDegree;
 using tiegcm::testing::IgrfCoeffsPath;
 
-// 该日期在 Fortran 里给到的最高阶（cofrm 的 nmx 分支）。date<1995 时 cofrm 只写
-// gb/gv 的前 121 项，其后是模块里上次调用的残留，不能比对。
+// Maximum degree returned in Fortran for this date (cofrm's nmx branch). For
+// date<1995 cofrm writes only the first 121 entries of gb/gv; later entries
+// hold stale module state from prior calls and must not be compared.
 int ReferenceNmax(double date) { return date < 1995.0 ? 10 : 13; }
 
-// 系数个数 = nmax*(nmax+2)，再加 Fortran 的 gb(1) 占位。
+// Coefficient count = nmax*(nmax+2), plus Fortran's gb(1) placeholder.
 std::size_t CoefPrefix(int nmax) {
   return 1 + static_cast<std::size_t>(nmax) * static_cast<std::size_t>(nmax + 2);
 }
@@ -53,8 +58,8 @@ struct Drift {
   std::string where;
 };
 
-// 在 step ∈ [first_step, last_step]（date = 1900 + 0.25*step）上比对两边的 gb/gv。
-// 返回 void 是为了能在里面用 ASSERT_*。
+// Compare gb/gv on step in [first_step, last_step] (date = 1900 + 0.25*step).
+// Returns void so ASSERT_* can be used inside.
 void CompareAgainstCofrm(const IgrfTable& table, int first_step, int last_step,
                          Drift* drift) {
   for (int step = first_step; step <= last_step; ++step) {
@@ -82,7 +87,8 @@ void CompareAgainstCofrm(const IgrfTable& table, int first_step, int last_step,
                                    is_gb ? ref_gb[i] : ref_gv[i]);
       }
     }
-    // 高于该历元可用阶的部分，本模块明确清零，不留 Fortran 模块里的残留。
+    // Degrees above this epoch's supported nmax are explicitly zeroed here rather
+    // than keeping stale Fortran module state.
     for (std::size_t i = prefix; i < static_cast<std::size_t>(kApexCoefSize); ++i) {
       ASSERT_DOUBLE_EQ(mine.gb[i], 0.0) << date << " gb[" << i << "]";
       ASSERT_DOUBLE_EQ(mine.gv[i], 0.0) << date << " gv[" << i << "]";
@@ -113,7 +119,7 @@ TEST_F(IgrfTest, LoadsOfficialIgrf14Table) {
   tiegcm_cofrm_ncoef(&ncoef);
   EXPECT_EQ(ncoef, kApexCoefSize) << "apex 的 gb/gv 尺寸与本模块不一致";
 
-  // 钉住几个已知值，保证解析没有把列读错位。
+  // Pin a few known values to verify column alignment during parsing.
   const std::size_t e2025 = EpochIndex(table, 2025.0);
   EXPECT_DOUBLE_EQ(table.g(e2025, 1, 0), -29350.0);
   EXPECT_DOUBLE_EQ(table.g(e2025, 1, 1), -1410.3);
@@ -124,8 +130,8 @@ TEST_F(IgrfTest, LoadsOfficialIgrf14Table) {
   EXPECT_DOUBLE_EQ(table.g(e2020, 2, 2), 1676.85);
   EXPECT_DOUBLE_EQ(table.h(e2020, 12, 11), -0.04);
 
-  // 各历元非零的最高阶：11 阶以上从 2000.0 才有值（1995.0 的全是 0），
-  // 长期变化只到 8 阶。
+  // Highest nonzero degree per epoch: degree >= 11 starts at 2000.0 (all zero
+  // at 1995.0); secular variation goes only up to degree 8.
   EXPECT_EQ(table.epoch_nmax(EpochIndex(table, 1990.0)), 10);
   EXPECT_EQ(table.epoch_nmax(EpochIndex(table, 1995.0)), 10);
   EXPECT_EQ(table.epoch_nmax(EpochIndex(table, 2000.0)), 13);
@@ -136,8 +142,9 @@ TEST_F(IgrfTest, LoadsOfficialIgrf14Table) {
 }
 
 TEST_F(IgrfTest, MatchesFortranCofrmWhereApexTableIsExact) {
-  // 1900.00..2015.00：apex 的表与官方文件同精度，最大偏差只是插值权重的舍入
-  // 噪声（实测 ~5e-11；个别完全相消的项残差 ~1e-14）。
+  // 1900.00..2015.00: apex's table matches the official file precision, so the
+  // max deviation is only interpolation weight rounding noise (~5e-11 observed;
+  // ~1e-14 residual on exact cancellations).
   Drift drift;
   CompareAgainstCofrm(*table_, 0, 460, &drift);
   EXPECT_LT(drift.absolute, 1.0e-9)
@@ -145,8 +152,9 @@ TEST_F(IgrfTest, MatchesFortranCofrmWhereApexTableIsExact) {
 }
 
 TEST_F(IgrfTest, DiffersFromFortranCofrmOnlyByApexTablePrecisionAfter2015) {
-  // 2015.25..2035.00：差值来自 apex 的 2020 列（见文件头），实测 ~1e1。
-  // 1e3 的上限足以兜住真正的移植错误（阶次错位、归一化因子写反等）。
+  // 2015.25..2035.00: difference comes from apex's 2020 column (see file header),
+  // ~1e1 observed. A 1e3 cap catches genuine porting bugs (degree misalignment,
+  // inverted normalization factors, etc.).
   Drift drift;
   CompareAgainstCofrm(*table_, 461, 540, &drift);
   EXPECT_LT(drift.absolute, 1.0e3)
@@ -162,7 +170,8 @@ TEST_F(IgrfTest, NotesLinearExtrapolationPastLastEpoch) {
   ASSERT_TRUE(at_2028.has_value());
   EXPECT_NE(at_2028->note.find("外推"), std::string::npos) << at_2028->note;
 
-  // 长期变化只承诺 5 年（到 2030.0），再往来越界但仍给值，并说明理由。
+  // Secular variation is promised only for 5 years (to 2030.0); beyond that,
+  // still compute a value out of range and document why in the note.
   auto at_2032 = ApexCoefficients(*table_, 2032.0);
   ASSERT_TRUE(at_2032.has_value());
   EXPECT_NE(at_2032->note.find("适用区间"), std::string::npos) << at_2032->note;
@@ -181,7 +190,7 @@ TEST(IgrfTableLoad, RejectsUnusableDatesAndFiles) {
   EXPECT_NE(missing.error().find("打不开"), std::string::npos) << missing.error();
 }
 
-// 配置项 magnetic.igrf_coeffs -> 系数文件 -> 后端注入这一段链路。
+// End-to-end chain: config magnetic.igrf_coeffs -> coeff file -> backend injection.
 TEST(IgrfConfig, ExampleConfigPointsAtUsableCoeffsFile) {
   auto input = tiegcm::testing::LoadTestInput();
   ASSERT_TRUE(input.has_value()) << input.error();

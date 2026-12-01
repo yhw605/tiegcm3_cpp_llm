@@ -114,7 +114,7 @@ std::vector<double> Interp1d(const std::vector<double>& x,
   return out;
 }
 
-// fp 的下标 (iz, ix, iy)，iz 最快。返回 (iz 已经去掉，) f(i, j)，i 最快。
+// fp is indexed (iz, ix, iy) with iz fastest. Returns f(i, j) over output z levels (k fastest, i next).
 std::vector<double> Interp3d(const std::vector<double>& z,
                              const std::vector<double>& x,
                              const std::vector<double>& y,

@@ -74,7 +74,7 @@ std::expected<RemixLink, std::string> JoinRemix(MPI_Comm world, int mytid,
   int comm_rank = 0;
   MPI_Comm_size(link.remix, &comm_size);
   MPI_Comm_rank(link.remix, &comm_rank);
-  // 只有自己一个根：Fortran free 掉，不做耦合。
+  // Only one root (self): Fortran frees it and skips coupling.
   if (comm_size == 1) {
     MPI_Comm_free(&link.remix);
     link.remix = MPI_COMM_NULL;
@@ -179,7 +179,7 @@ std::expected<void, std::string> SendRemixConductance(
       (!zigm2.empty() && zigm2.size() != n)) {
     return std::unexpected("REMIX 握手：电导尺寸不符");
   }
-  // avar2d(nmlat, nmlonp1, 2)，磁纬最快。源是经度最快的全磁网格。
+  // avar2d(nmlat, nmlonp1, 2), magnetic latitude fastest. Source is full magnetic grid, longitude fastest.
   std::vector<double> avar(n * 2, 0.2);
   const std::span<const double> fields[2] = {zigm1, zigm2};
   for (int v = 0; v < 2; ++v) {

@@ -42,11 +42,15 @@ TEST(Regrid, RegularLatitudeIsExactAndPolesAverageTheEdge) {
   EXPECT_NEAR(out[2], -45.0, 1e-12);
 }
 
-// 地图的参数必须是「过四个源结点单位向量的双线性曲面」的参数，而不是经纬度平面里的
-// 线性分数——这是 §6.91 用 ESMF 的权重全网格拟合出来的结论（平面的差到 2.8e-3 个格子，
-// 换曲面后与 ESMF 对齐到 1e-8）。判据不循环：把三个笛卡尔坐标场各自插值，得到的向量
-// 必须与目的点的单位向量**共线**（曲面参数的定义就是 P(s,t) ∥ D）；平面分数给的方向
-// 偏出去几十角秒，这条断言当场就红。
+// The map parameters must be the parameters of the "bilinear surface through
+// the four source-node unit vectors", rather than linear fractions in the
+// lon-lat plane—this was established in §6.91 by fitting ESMF weights across
+// the full grid (planar fractions differ by up to 2.8e-3 of a cell, whereas
+// switching to the surface aligns with ESMF to 1e-8). The criterion is
+// non-circular: interpolating the three Cartesian coordinate fields separately
+// must yield a vector **collinear** with the target point's unit vector (by
+// definition of surface parameters, P(s,t) || D); planar fractions skew the
+// direction by tens of arcseconds and fail this assertion immediately.
 TEST(Regrid, RegularWeightsAreTheSphericalBilinearParameters) {
   const double kRad = 0.0174532925199432955;
   const std::vector<double> lon = {0, 60, 120, 180, 240, 300};
@@ -66,7 +70,7 @@ TEST(Regrid, RegularWeightsAreTheSphericalBilinearParameters) {
       fz[j * 6 + i] = node_z(j);
     }
   }
-  // 目的点落在单元内部（经、纬都不在结点上），单元 60°×30° 足够大，两种参数法差别明显
+  // Target point falls inside a cell (neither lon nor lat on a node); a 60x30 deg cell is large enough that the two parameterizations differ clearly
   const std::vector<double> dlon = {83.0};
   const std::vector<double> dlat = {-28.0};
   const auto map =
@@ -89,13 +93,13 @@ TEST(Regrid, RegularWeightsAreTheSphericalBilinearParameters) {
   const double sin_angle = std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] +
                                      cross[2] * cross[2]);
   EXPECT_LT(sin_angle, 1e-6) << "插值向量与目的点径向不共线：参数不是曲面的";
-  // 曲面在球内：|P| < 1（双线性曲面是球面的内接近似）
-  // 测试用的格子有 60°×30°，双线性曲面在球内的凹陷因此很大；只有方向该对齐球面。
+  // Surface lies inside the sphere: |P| < 1 (the bilinear surface is an inscribed approximation of the sphere).
+  // The test cell spans 60x30 deg, so the bilinear surface sags significantly inside the sphere; only the direction aligns with the sphere.
   EXPECT_LT(rn, 1.0);
   EXPECT_GT(rn, 0.5);
 
-  // 这条断言「不是平面分数」：取一个平面意义上的单元中心点（经、纬都在两结点正中），
-  // 平面加权会给出 fx = fy = 0.5，而曲面参数在球面上不共面的四结点之间不是 0.5。
+  // Asserts "not planar fractions": pick the planar cell center (midway in both lon and lat between two nodes);
+  // planar weighting gives fx = fy = 0.5, whereas surface parameters among four non-coplanar nodes on a sphere do not give 0.5.
   const auto mid = tiegcm::BuildBilinearMap(
       6, 4, RegularCoords(lon, lat, true), RegularCoords(lon, lat, false),
       std::vector<double>{90.0}, std::vector<double>{-30.0});
@@ -105,47 +109,47 @@ TEST(Regrid, RegularWeightsAreTheSphericalBilinearParameters) {
 }
 
 TEST(Regrid, OutsideEdgeRowMixesRingAverageWithTheLocalLongitude) {
-  // ESMF 把源结点网格在 ±90 各补一个「极点结点」（其值=最外纬圈的整圈平均），于是
-  // 越界的点按「越出量 / 最外纬圈到极点的距离」混整圈平均，其余按自己的经度插值。
-  // 目的点取源结点所在的经度，球面曲面参数 (s,t) 恰好落在 (0,1) 上，插值部分就是
-  // 那个结点本身（粗格子上 t 不等于 1，见 §6.92 的曲面口径）。
+  // ESMF pads the source node grid with a "pole node" at +/-90 (whose value equals the ring average of the outermost latitude circle),
+  // so out-of-range points blend the ring average by "(overshoot / distance from outermost circle to pole)" and interpolate the rest along their own longitude.
+  // Choosing the target longitude at a source node puts the spherical surface parameters (s,t) at (0,1), so the interpolated part is
+  // that node itself (on coarse cells t != 1; see §6.92 for the surface convention).
   const std::vector<double> lon = {0, 90, 180, 270};
   const std::vector<double> lat = {-45, 0, 45};
   const auto slon = RegularCoords(lon, lat, true);
   const auto slat = RegularCoords(lon, lat, false);
   const std::vector<double> field = {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3};
   const std::vector<double> dlon = {90};
-  const std::vector<double> dlat = {60};  // 越过 45° 达「到极点那半格」的 1/3
+  const std::vector<double> dlat = {60};  // Overshoots 45 deg by 1/3 of the half-cell to the pole
   const auto map = tiegcm::BuildBilinearMap(4, 3, slon, slat, dlon, dlat);
   EXPECT_EQ(map.pole_row[0], 2);
   EXPECT_NEAR(map.i0[0], 1, 1e-9);
-  EXPECT_NEAR(map.fx[0], 0.0, 1e-8);  // 目的点经度正好是这一格的西结点
-  EXPECT_NEAR(map.fy[0], 1.0, 1e-8);  // 双线性那半取最外纬圈本身
+  EXPECT_NEAR(map.fx[0], 0.0, 1e-8);  // Target longitude coincides with the cell's west node
+  EXPECT_NEAR(map.fy[0], 1.0, 1e-8);  // Bilinear half takes the outermost latitude circle itself
   std::vector<double> out(1);
   tiegcm::ApplyRegrid(map, 1, field, out);
-  // 整圈平均 = (0+1+2+3)/4 = 1.5；插值部分 = 结点 (lon 90, lat 45) = 1。
+  // Ring average = (0+1+2+3)/4 = 1.5; interpolated part = node (lon 90, lat 45) = 1.
   EXPECT_NEAR(out[0], 1.0 + 0.5 * map.ring_w[0], 1e-12);
-  // 混入整圈平均的份额是**退化格的曲面参数**而不是纬度的线性比：这个 90°×45° 的大格
-  // 里闭式解是 t = 0.341018（线性比给 1/3）；固定 8 步牛顿还差 6e-5，所以这里只卡
-  // 方向与量级，不卡末位（真实网格 2.5° 下它收敛到 1e-16，见 §6.97 的对照）。
+  // The ring-average blending share is the **degenerate-cell surface parameter**, not a linear latitude ratio: in this large 90x45 deg cell
+  // the closed-form solution is t = 0.341018 (linear ratio gives 1/3); fixed 8-step Newton still differs by 6e-5, so we only bound
+  // direction and magnitude rather than the last digits (on the real 2.5 deg grid it converges to 1e-16; see §6.97 comparison).
   EXPECT_GT(map.ring_w[0], 1.0 / 3.0);
   EXPECT_LT(map.ring_w[0], 0.342);
 }
 
 TEST(Regrid, AttachedEsmfWeightsReproduceTheSameValues) {
-  // 生产路径的权重是从 ESMF 路由反解出来的。这里把**自己的**解析结果当「路由」喂进
-  // 同一条反解管线，验的是代数与两套列号编码：反解后再 apply，任何源场的结果都得和
-  // 解析权重一致（差到舍入级），极点环平均那些点仍然走解析。
+  // Production weights are inverted from the ESMF route. Here we feed **our own** analytic result as the "route" into
+  // the same inversion pipeline, verifying the algebra and both column-index encodings: after inversion and apply, any source field
+  // must match the analytic weights (to rounding error), while pole-ring-average points still take the analytic path.
   const std::vector<double> lon = {-180, -120, -60, 0, 60, 120};
   const std::vector<double> lat = {-60, -20, 20, 60};
   const auto slon = RegularCoords(lon, lat, true);
   const auto slat = RegularCoords(lon, lat, false);
-  // 三个目的点：普通内点、接缝那一格（i0 是最东一列，东邻回绕到第 0 列）、极点外。
+  // Three target points: an interior point, a seam cell (i0 is the eastmost column, east neighbor wraps to column 0), and beyond the pole.
   const std::vector<double> dlon = {-90.0, 150.0, 30.0};
   const std::vector<double> dlat = {-30.0, 10.0, 75.0};
   tiegcm::RegridMap map =
       tiegcm::BuildBilinearMap(6, 4, slon, slat, dlon, dlat);
-  ASSERT_EQ(map.pole_row[2], 3);  // 75N 越过最北结点 60
+  ASSERT_EQ(map.pole_row[2], 3);  // 75N is beyond the northmost node 60
 
   const std::size_t npts = lon.size() * lat.size();
   auto moment = [&](int kind) {
@@ -191,7 +195,7 @@ TEST(Regrid, AttachedEsmfWeightsReproduceTheSameValues) {
                             mj2 = moment(6), mc2a = moment(7), mc2b = moment(8);
   const int n_ok = tiegcm::AttachEsmfWeights(
       &map, tiegcm::WeightMoments{m1, mia, mib, mj, mxa, mxb, mj2, mc2a, mc2b});
-  // 接缝那一格必须也反解成功——两套列号编码就是为它准备的。
+  // The seam cell must also invert cleanly—the two column-index encodings exist specifically for it.
   EXPECT_EQ(n_ok, 2);
   EXPECT_TRUE(std::isfinite(map.esmf_w[0][0]));
   EXPECT_TRUE(std::isfinite(map.esmf_w[1][0]));
@@ -205,7 +209,7 @@ TEST(Regrid, AttachedEsmfWeightsReproduceTheSameValues) {
   const tiegcm::RegridMap analytic =
       tiegcm::BuildBilinearMap(6, 4, slon, slat, dlon, dlat);
   tiegcm::ApplyRegrid(analytic, 1, src, before);
-  // 反解权重与解析权重给出同一个数（解析地图本身就是按这四格加权的）。
+  // Inverted weights and analytic weights produce the same value (the analytic map itself weights those four cells).
   for (std::size_t q = 0; q < dlon.size(); ++q) {
     EXPECT_NEAR(after[q], before[q], 1e-12 * (1.0 + std::fabs(before[q])))
         << "q=" << q;

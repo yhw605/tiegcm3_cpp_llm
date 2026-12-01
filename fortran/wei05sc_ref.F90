@@ -1,13 +1,16 @@
-! wei05sc_ref.F90 — Weimer 2005 计算核心的自足参考实现（用于验证 C++ 移植）。
+! wei05sc_ref.F90 — Self-contained reference implementation of the Weimer 2005
+! core (used to validate the C++ port).
 !
-! 数学部分逐行取自 tiegcm/src/wei05sc.F（module wei05sc 的 contains 段），
-! 去掉了 params_module/mpi_module/hist_module/nchist_module 依赖：系数不再由
-! NetCDF 读入，而是经 bind(C) 的 init 从 C++（已读好的原始字节）注入到与原
-! 模块同形状的 Fortran 数组里。列主序 + 文件行主序的对应关系与 nf_get_var_double
-! 完全一致，因此该参考与原 wei05sc 数值等价。
+! The mathematical routines are taken line-by-line from tiegcm/src/wei05sc.F
+! (the contains section of module wei05sc), with dependencies on
+! params_module/mpi_module/hist_module/nchist_module removed: instead of reading
+! coefficients from NetCDF, C++ injects already-read raw bytes via bind(C) init
+! into Fortran arrays with the same shapes as the original module. The
+! column-major + file row-major mapping matches nf_get_var_double exactly, so
+! this reference is numerically equivalent to the original wei05sc.
 !
-! 用 gfortran -fdefault-real-8 -fdefault-double-8 编译：real 为 8 字节，与
-! C++ double / real(c_double) 同 kind，可直接互操作。
+! Compile with gfortran -fdefault-real-8 -fdefault-double-8: real is 8 bytes,
+! matching the C++ double / real(c_double) kind for direct interoperability.
 module wei05sc_ref
   use, intrinsic :: iso_c_binding
   implicit none
@@ -622,14 +625,15 @@ contains
       RETURN
       end function atan2d
 !-----------------------------------------------------------------------
-! bind(C) 包装：系数注入 + 求值入口。
+! bind(C) wrappers: coefficient injection + evaluation entry points.
 !-----------------------------------------------------------------------
       subroutine c_wei_init(cbndya, cex_bndy, cex_epot, cex_bpot, cth0s, &
                             callnkm, cab, cls, cms, cepot_schfits, &
                             cbpot_schfits, cmaxk, cmaxm, cmaxl, cmaxmpot) &
                             bind(C, name="tiegcm_wei_init")
-        ! 传入的扁平缓冲与 nf_get_var_double 的字节序一致（文件行主序），
-        ! 直接 reshape 到列主序 Fortran 数组即得原 wei05sc 的布局。
+        ! The passed-in flat buffers match nf_get_var_double byte order (file
+        ! row-major); reshaping directly into column-major Fortran arrays
+        ! reproduces the original wei05sc layout.
         real(c_double), intent(in) :: cbndya(na), cex_bndy(nex), cex_epot(nex), &
                                       cex_bpot(nex), cth0s(n3_scha)
         real(c_double), intent(in) :: callnkm(n1_scha*n2_scha*n3_scha)

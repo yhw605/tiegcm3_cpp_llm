@@ -1,14 +1,14 @@
-! efield_ref.F90 — pdynamo 电场微分核的自足参考实现（验证 C++ 移植）。
+! efield_ref.F90 -- self-contained reference implementation of pdynamo electric-field differentiation kernels (verifies C++ port).
 !
-! pthreed 的 2D 电场（pdynamo.F:2056-2196）与 pefield 的 3D 电场
-! （pdynamo.F:2565-2673）逐行照抄，仅做两处替换：
-!   1) 去掉模块/MPI 依赖，输入经 bind(C) 注入到同形状数组；
-!   2) 串行化：mp_mag_halos/mp_magpole_2d/mp_magpole_3d/mp_magpoles/mp_mageq_jpm3
-!      在全局数组上退化为直接索引 + 周期/跨极取数（下方显式晕点填充）。
-! ESMF mag2geo_3d 与 ex/ey/ez 地理输出属对外耦合，不进电位解，故略去。
-! 层索引原为 mlev0..mlev1，此处平移为 1..nmlev（纯索引平移，不改数学）。
+! Line-by-line copy of pthreed 2D electric field (pdynamo.F:2056-2196) and pefield 3D electric field
+! (pdynamo.F:2565-2673), with only two substitutions:
+!   1) Remove module/MPI dependencies; inputs are injected via bind(C) into matching-shape arrays;
+!   2) Serialize: mp_mag_halos/mp_magpole_2d/mp_magpole_3d/mp_magpoles/mp_mageq_jpm3
+!      reduce on global arrays to direct indexing + periodic/cross-pole reads (explicit halo fill below).
+! ESMF mag2geo_3d and ex/ey/ez geographic outputs belong to external coupling and do not enter the potential solve, so they are omitted.
+! Level indices originally mlev0..mlev1 are shifted to 1..nmlev here (pure index shift, math unchanged).
 !
-! gfortran -fdefault-real-8 -fdefault-double-8：real 为 8 字节，与 real(c_double) 同 kind。
+! gfortran -fdefault-real-8 -fdefault-double-8: real is 8 bytes, same kind as real(c_double).
 module efield_ref
   use, intrinsic :: iso_c_binding
   implicit none
@@ -16,7 +16,7 @@ module efield_ref
 contains
 
 !-----------------------------------------------------------------------
-! pthreed 2D 电场串行主体。
+! Serial body of pthreed 2D electric field.
   subroutine efield2d_core(nmlat,nmlon,r0,phim2d,dt0dts,dt1dts,rcos0s, &
        ed1,ed2,ephi,elam)
     implicit none
@@ -39,7 +39,7 @@ contains
     dlonm = 2.*pi/float(nmlon)
     r0m = r0*1.e-2
 
-! 晕点填充：经度周期、纬度夹取（极行随后被极点块覆盖）。
+! Halo fill: periodic in longitude, clamped in latitude (polar rows overwritten by pole block below).
     ph(1:nmlonp1,1:nmlat) = phim2d
     ph(0,1:nmlat) = phim2d(nmlon,:)
     ph(nmlonp1+1,1:nmlat) = phim2d(2,:)
@@ -48,7 +48,7 @@ contains
 
     ed1=0.; ed2=0.; ephi=0.; elam=0.
 
-! ed1 / ephi（zonal），j=2..nmlat-1：
+! ed1 / ephi (zonal), j=2..nmlat-1:
     do j=2,nmlat-1
       csth0 = cos(-pi/2.+(j-1)*dlatm)
       do i=1,nmlonp1
@@ -56,7 +56,7 @@ contains
         ephi(i,j) = ed1(i,j)*r0m
       enddo
     enddo
-! ed2 / elam（meridional），南半球 j<nmlath：
+! ed2 / elam (meridional), Southern Hemisphere j<nmlath:
     do j=1,nmlath-1
       do i=1,nmlonp1
         dphi = ph(i,j+1)-ph(i,j-1)
@@ -64,7 +64,7 @@ contains
         elam(i,j) = -dphi/(2.*dlatm)*dt0dts(j)
       enddo
     enddo
-! 北半球 j>nmlath（ed2 变号）：
+! Northern Hemisphere j>nmlath (ed2 sign flip):
     do j=nmlath+1,nmlat
       do i=1,nmlonp1
         dphi = ph(i,j+1)-ph(i,j-1)
@@ -72,7 +72,7 @@ contains
         elam(i,j) = -dphi/(2.*dlatm)*dt0dts(j)
       enddo
     enddo
-! 极点四邻平均（fpole 取 j=2 / nmlat-1 的 ed1/ed2/ephi/elam）：
+! 4-neighbor polar average (fpole takes ed1/ed2/ephi/elam at j=2 / nmlat-1):
     do i=1,nmlonp1
       fpole(i,1,1)=ed1(i,2);        fpole(i,1,2)=ed2(i,2)
       fpole(i,1,3)=ephi(i,2);       fpole(i,1,4)=elam(i,2)
@@ -83,18 +83,18 @@ contains
       ip1 = i+nmlon/4;   if (ip1>nmlonp1) ip1 = ip1-nmlon
       ip2 = i+nmlon/2;   if (ip2>nmlonp1) ip2 = ip2-nmlon
       ip3 = i+3*nmlon/4; if (ip3>nmlonp1) ip3 = ip3-nmlon
-      ! 南极（band 1 -> j=1）
+      ! South pole (band 1 -> j=1)
       ed1(i,1) =.25*(fpole(i,1,1)-fpole(ip2,1,1)+fpole(ip1,1,2)-fpole(ip3,1,2))
       ed2(i,1) =.25*(fpole(i,1,2)-fpole(ip2,1,2)-fpole(ip1,1,1)+fpole(ip3,1,1))
       ephi(i,1)=.25*(fpole(i,1,3)-fpole(ip2,1,3)+fpole(ip1,1,4)-fpole(ip3,1,4))
       elam(i,1)=.25*(fpole(i,1,4)-fpole(ip2,1,4)-fpole(ip1,1,3)+fpole(ip3,1,3))
-      ! 北极（band 3 -> j=nmlat）
+      ! North pole (band 3 -> j=nmlat)
       ed1(i,nmlat) =.25*(fpole(i,3,1)-fpole(ip2,3,1)+fpole(ip1,3,2)-fpole(ip3,3,2))
       ed2(i,nmlat) =.25*(fpole(i,3,2)-fpole(ip2,3,2)-fpole(ip1,3,1)+fpole(ip3,3,1))
       ephi(i,nmlat)=.25*(fpole(i,3,3)-fpole(ip2,3,3)+fpole(ip1,3,4)-fpole(ip3,3,4))
       elam(i,nmlat)=.25*(fpole(i,3,4)-fpole(ip2,3,4)-fpole(ip1,3,3)+fpole(ip3,3,3))
     enddo
-! 赤道二次导数（feq_jpm3 = phim2d 在 eq-3..eq+3，周期列）：
+! Equatorial second-order derivative (feq_jpm3 = phim2d at eq-3..eq+3, periodic column):
     do i=1,nmlonp1
       ii = i; if (i==nmlonp1) ii = 1
       ed2(i,nmlath-1) = (4.*ph(ii,nmlath-2)-ph(ii,nmlath-3)- &
@@ -108,7 +108,7 @@ contains
   end subroutine efield2d_core
 
 !-----------------------------------------------------------------------
-! pefield 3D 电场串行主体。
+! Serial body of pefield 3D electric field.
   subroutine efield3d_core(nmlat,nmlon,nmlev,phim3d,dt0dts,rcos0s, &
        ephi3d,elam3d,emz3d)
     implicit none
@@ -127,7 +127,7 @@ contains
     dlatm = pi/float(nmlat-1)
     dlonm = 2.*pi/float(nmlon)
 
-! 晕点填充：内部 + 经度周期 + 两极跨极纬度晕点。
+! Halo fill: interior + periodic longitude + cross-pole latitude halos at both poles.
     phi3d(1:nmlonp1,1:nmlat,:) = phim3d
     phi3d(0,1:nmlat,:) = phim3d(nmlon,:,:)
     phi3d(nmlonp1+1,1:nmlat,:) = phim3d(2,:,:)
@@ -139,7 +139,7 @@ contains
 
     ephi3d=0.; elam3d=0.; emz3d=0.
 
-! elam3d（meridional），所有 j：
+! elam3d (meridional), all j:
     do k=1,nmlev
       do j=1,nmlat
         do i=1,nmlonp1
@@ -147,7 +147,7 @@ contains
         enddo
       enddo
     enddo
-! ephi3d（zonal），j=2..nmlat-1：
+! ephi3d (zonal), j=2..nmlat-1:
     do j=2,nmlat-1
       csth0 = cos(-pi/2.+(j-1)*dlatm)
       do k=1,nmlev
@@ -157,7 +157,7 @@ contains
         enddo
       enddo
     enddo
-! ephi3d 极点（由 elam3d 极值跨经度取数）：
+! ephi3d poles (cross-longitude reads from elam3d polar values):
     do k=1,nmlev
       do i=1,nmlonp1
         is  = 1+mod(i-1+nmlon/4,nmlon)
@@ -166,7 +166,7 @@ contains
         ephi3d(i,nmlat,k) = elam3d(ino,nmlat,k)
       enddo
     enddo
-! emz3d（vertical），k=2..nmlev-1：
+! emz3d (vertical), k=2..nmlev-1:
     do k=2,nmlev-1
       do j=1,nmlat
         do i=1,nmlonp1
@@ -177,7 +177,7 @@ contains
   end subroutine efield3d_core
 
 !-----------------------------------------------------------------------
-! bind(C) 包装：扁平缓冲（C++ 行主序）↔ 列主序转置。
+! bind(C) wrappers: flat buffer (C++ row-major) <-> column-major transpose.
   subroutine tiegcm_efield2d(cnmlat,cnmlon,cr0,cphim2d,cdt0dts,cdt1dts, &
        crcos0s,ced1,ced2,cephid,celamd) bind(C)
     integer(c_int),value,intent(in) :: cnmlat,cnmlon

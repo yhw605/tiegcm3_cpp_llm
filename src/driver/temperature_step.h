@@ -37,44 +37,46 @@ class EclipseCatalog;
 class SapsTable;
 struct SeeTable;
 
-// GSWM/Hough 下边界的分量装配（lbc.F tuvz_lbc 的顺序）：
-// [mi_di, mi_sdi, nm_di, nm_sdi] 逐分量走——文件在位加 GSWM，否则 mi 分量加
-// Hough（SABER/TIDI/CTMT 模式下 Hough 全跳，goto 100）。加法顺序与 Fortran
-// 逐分量一致，混配（部分文件 + 部分 Hough）时也不差 ULP。
+// GSWM/Hough lower-boundary component assembly (lbc.F tuvz_lbc order):
+// iterate [mi_di, mi_sdi, nm_di, nm_sdi] component by component -- add GSWM
+// if the file is present, otherwise add Hough for mi components (in
+// SABER/TIDI/CTMT mode Hough is skipped entirely, goto 100). Addition order
+// matches Fortran component-wise so mixed setups (partial files + partial
+// Hough) have zero ULP discrepancy.
 struct LowerBoundaryForcing {
-  // 在位文件的文件顺序子集（LoadGswmFiles 跳过空路径，顺序不变）。
+  // Present-file subset in file order (LoadGswmFiles skips empty paths, preserving order).
   const std::vector<GswmClimatology>* gswm = nullptr;
-  // [mi_di, mi_sdi, nm_di, nm_sdi] 在位掩码。
+  // Presence mask for [mi_di, mi_sdi, nm_di, nm_sdi].
   std::array<bool, 4> gswm_present = {false, false, false, false};
-  // init 建好的 Hough 廓线（可空）。use_* 见 HoughTides。
+  // Hough profiles built at init (nullable). See HoughTides for use_*.
   const HoughTides* hough = nullptr;
-  // Hough 复指数的步长（= Fortran step/dt）与绝对步数（Fortran iter，
-  // 从 day 0 起，time.Seconds()/step_seconds）。
+  // Step size (= Fortran step/dt) and absolute step count (Fortran iter,
+  // starting from day 0: time.Seconds()/step_seconds) for Hough complex exponentials.
   int step_seconds = 0;
   std::int64_t iter_abs = 0;
-  // 背景下边界数据表（bgrd_data.F，一次读入）。非空时代替常数背景
-  // （t_lbc=... 直接覆盖），之后 GSWM/Hough 照加。放末尾 + 缺省，
-  // 老调用方不用改。
+  // Background lower-boundary table (bgrd_data.F, loaded once). When non-null,
+  // replaces constant background (overwriting t_lbc=...), then GSWM/Hough are added
+  // as usual. Placed at the end with a default so existing callers need no changes.
   const BgrdTable* bgrd = nullptr;
 };
 
-// 把已读入的 GSWM 气候态插到 time，再加成 tuvz_lbc。
-// tides 为空时只有背景（181 K 与 zbound）。nlon、nlat 是模式内部格点数。
+// Interpolate loaded GSWM climatology to time and add into tuvz_lbc.
+// When tides are empty, only background (181 K and zbound) is set. nlon and nlat are interior grid counts.
 [[nodiscard]] std::expected<void, std::string> UpdateLowerBoundary(
     const LowerBoundaryForcing& forcing, int nlon, int nlat,
     const ModelTime& time, LowerBoundary* out);
 
-// 把本步 T/U/V/Z 写入 t_lbc、u_lbc、v_lbc、z_lbc。不改 tlbc、ulbc、vlbc：
-// 那三份是上一时刻的底边界，dt 结束时才把 t_lbc 存进去。
+// Write current-step T/U/V/Z into t_lbc, u_lbc, v_lbc, z_lbc. Does not modify
+// tlbc, ulbc, vlbc: those three hold the previous-step lower boundary and are updated from t_lbc at the end of dt.
 [[nodiscard]] std::expected<void, std::string> ApplyLowerBoundary(
     const LowerBoundary& boundary, int lon0, int lon1, int lat0, int lat1,
     ThermalWorkspace* work);
 
-// 主循环挂钩。prepare 更新 *boundary，并在 work 非空时写入 t_lbc 等新边界。
-// step 调用 AdvanceDynamics（dynamics.F 的编排入口，见 dynamics_step.h）。
-// halo 在交换下标之后填充新的 itp。
-// 指针在 RunTimeLoop 返回前必须保持有效。
-// 电位和发电机不在这里调用：地理电场和 Weimer 场向电流还没有接进这一步。
+// Main-loop hooks. prepare updates *boundary and, when work is non-null, writes new t_lbc etc.
+// step calls AdvanceDynamics (the orchestration entry of dynamics.F; see dynamics_step.h).
+// halo fills the new itp after index swap.
+// Pointers must remain valid until RunTimeLoop returns.
+// Electric potential and dynamo are not invoked here: geographic E-field and Weimer FAC are not yet wired into this step.
 struct TemperatureStepConfig {
   const DerivedConstants* constants = nullptr;
   const Grid* grid = nullptr;
@@ -82,23 +84,23 @@ struct TemperatureStepConfig {
   int ntask_lon = 1;
   int ntask_lat = 1;
   int year = 0;
-  // 0 表示 time.day 已经是物理要用的年积日（单测走这条，不折算）。
-  // RunModel 填上 namelist 的 start_day 与 calendar.advance：advance>0 时
-  // 主循环把越过年末的 ModelTime.day 折成下一年的年积日再交给 GSWM 与动力学。
+  // 0 means time.day is already the physical day-of-year (used by unit tests, no wrap).
+  // RunModel sets namelist start_day and calendar.advance: when advance>0,
+  // the main loop wraps ModelTime.day past year-end into next year's DOY before passing to GSWM and dynamics.
   int calendar_start_day = 0;
   int calendar_advance = 0;
   double f107 = 0;
   double f107a = 0;
-  // Joule 加热乘子（input.forcing.joulefac，namelist 缺省 1.5），直传 dynamics。
+  // Joule heating multiplier (input.forcing.joulefac, namelist default 1.5), passed straight to dynamics.
   double joulefac = 1.5;
-  // Input::ionosphere 与 Input::nstep_sub，加上 oplus 的持久工作区与整网格磁场，
-  // 一起转发给 DynamicsStepConfig。
+  // Input::ionosphere and Input::nstep_sub, plus persistent oplus scratch and full-grid magnetic field,
+  // forwarded together to DynamicsStepConfig.
   IonosphereSpec ionosphere;
   int nstep_sub = 10;
   OplusScratch* oplus_scratch = nullptr;
   const OplusMagnetic* oplus_magnetic = nullptr;
   PhysicsSpec physics;
-  // 转发给 DynamicsStepConfig，只在 physics.aurora 时使用。
+  // Forwarded to DynamicsStepConfig; used only when physics.aurora is enabled.
   const SunLocation* sun = nullptr;
   const SpectralLaplacian* helium_lap = nullptr;
   EclipseCatalog* eclipse = nullptr;
@@ -107,52 +109,53 @@ struct TemperatureStepConfig {
   double power = 0;
   double ctpoten = 0;
   double by_imf = 0;
-  // 非空时每步读这两个地址。prepare 先把 IMF 时间序列或文件插到那里。
+  // When non-null, read each step from these two addresses. prepare first interpolates the IMF time series or file there.
   const double* power_now = nullptr;
   const double* by_imf_now = nullptr;
-  // 非空时本步用 GPI 补上的指数，而不是 JSON 里的常值。
+  // When non-null, use GPI-filled indices for this step instead of the constant JSON values.
   const double* f107_now = nullptr;
   const double* f107a_now = nullptr;
   const double* ctpoten_now = nullptr;
   const double* kp_now = nullptr;
   std::string potential_model;
-  // 指向本步可变的 Weimer 结果。prepare 在动力学之前把它填好。
+  // Points to this step's mutable Weimer result; prepare populates it before dynamics.
   const HighLatOutput* high_lat = nullptr;
   const AuroraGeometry* aurora_geometry = nullptr;
-  // 指向本步 getamie 的结果。prepare 在动力学之前把它填好。
+  // Points to this step's getamie result; prepare populates it before dynamics.
   const AmieSample* amie = nullptr;
   const MageImport* gamera = nullptr;
   const std::vector<GswmClimatology>* tides = nullptr;
-  // [mi_di, mi_sdi, nm_di, nm_sdi] 在位掩码（文件顺序），Hough 交错用。
+  // Presence mask [mi_di, mi_sdi, nm_di, nm_sdi] (file order) for interleaving Hough.
   std::array<bool, 4> gswm_present = {false, false, false, false};
-  // init 建好的 Hough 廓线（可空）与步长。prepare 按 LowerBoundaryForcing
-  // 交错加 GSWM/Hough。
+  // Hough profiles built at init (nullable) and step size. prepare interleaves GSWM/Hough
+  // according to LowerBoundaryForcing.
   const HoughTides* hough = nullptr;
   int step_seconds = 0;
-  // N(2D)+O2 速率开关（input.duff，缺省 false）。prepare 原样转交给 dynamics。
+  // N(2D)+O2 rate switch (input.duff, default false); prepare forwards it verbatim to dynamics.
   bool duff = false;
-  // 背景下边界数据表（bgrd_data.F，一次读入）。非空时代替常数背景，
-  // 之后 GSWM/Hough 照加（只有 SABER/TIDI/CTMT 会跳过中段）。
+  // Background lower-boundary table (bgrd_data.F, loaded once). When non-null, replaces constant background,
+  // then GSWM/Hough are added as usual (only SABER/TIDI/CTMT skip the middle stage).
   const BgrdTable* bgrd = nullptr;
-  // 任一非空时不再加 GSWM（lbc.F 的 goto 100）。SABER 与 TIDI 可同时有；
-  // CTMT 单独有。指针在 RunTimeLoop 返回前必须保持有效。
+  // When any is non-null, skip GSWM (goto 100 in lbc.F). SABER and TIDI may coexist;
+  // CTMT is used alone. Pointers must remain valid until RunTimeLoop returns.
   const SaberSeries* saber = nullptr;
   const TidiSeries* tidi = nullptr;
   const GswmClimatology* ctmt = nullptr;
-  // SEE 太阳通量表（soldata.F），转发给 DynamicsStepConfig。指针在
-  // RunTimeLoop 返回前必须保持有效。
+  // SEE solar flux table (soldata.F), forwarded to DynamicsStepConfig. Pointer must
+  // remain valid until RunTimeLoop returns.
   const SeeTable* see = nullptr;
   LowerBoundary* boundary = nullptr;
   ThermalWorkspace* work = nullptr;
   const MagFieldDerived* magnetic = nullptr;
   const MagneticGeometry* geometry = nullptr;
-  // WP4/WP5 那七份暂存。它们不是「可选的加速结构」：Fortran 把微量成分的源汇放在
-  // 各自的 module 里（comp_n2d.F:19-23、comp_n4s.F:27-31、comp_no.F:15-19、
-  // comp_ar.F:18-22），fs 在 chemrates_module（chemrates.F:84/154），三件 upd 场则
-  // 活在 comp 的 filter_o2o 与时间平滑之间（comp.F:52-79）——全部跨过一个步内的多次
-  // 逐纬度调用，因此由装配层持有。`AdvanceDynamics` 对它们为空即拒绝（20 号 §6.16/
-  // §6.20/§6.21），所以这一组缺一个，主循环的 `hooks.step` 就永远停在拒绝处，
-  // 「能跑满一天」这件事在循环层面根本还没开始。
+  // The seven WP4/WP5 scratch buffers. They are not optional optimizations:
+  // Fortran stores minor-species sources/sinks in their own modules
+  // (comp_n2d.F:19-23, comp_n4s.F:27-31, comp_no.F:15-19, comp_ar.F:18-22), fs in
+  // chemrates_module (chemrates.F:84/154), and the three upd fields live between
+  // filter_o2o and time smoothing in comp (comp.F:52-79) -- all spanning multiple
+  // per-latitude calls within one step, so the assembly layer owns them.
+  // AdvanceDynamics rejects null for any of them (doc 20 §6.16/§6.20/§6.21), so if
+  // even one is missing, the main loop's hooks.step fails immediately at the guard.
   MinorSpeciesData* minor_n2d = nullptr;
   MinorSpeciesData* minor_n4s = nullptr;
   MinorSpeciesData* minor_no = nullptr;

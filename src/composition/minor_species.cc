@@ -15,18 +15,18 @@
 namespace tiegcm {
 namespace {
 
-// minor.F:82 的 small——密度必须为正的那道下限。注意它与 comp.F:95 的 1e-9 不同
-//（这里是 1e-12），两个文件各用自己的那个数。
+// `small` from minor.F:82 — positivity floor for species density. Note that
+// this differs from 1e-9 in comp.F:95 (here 1e-12); each file keeps its own.
 constexpr double kSmall = 1.0e-12;
 
-// kPhi/kSs/kTau/kT00 住在 mutual_diffusion.h：minor 与 comp 用的是同一套数。
+// kPhi/kSs/kTau/kT00 live in mutual_diffusion.h: minor and comp share the same constants.
 
 Field<3> HaloVolume(const Grid& grid, int lon0, int lon1, int lat0, int lat1) {
   return Field<3>({1, lon0 - 2, lat0 - 2}, {grid.Nlevp1(), lon1 + 2, lat1 + 2});
 }
 
-// Fortran 的 <sp>_prod/_loss 与 ftm1_smooth/fcomp_out 分配时都不带晕区
-//（comp_n2d.F:54-57、minor.F:103-104），这里照做。
+// Fortran allocates <sp>_prod/_loss and ftm1_smooth/fcomp_out without halos
+// (comp_n2d.F:54-57, minor.F:103-104); match that layout here.
 Field<3> SubVolume(const Grid& grid, int lon0, int lon1, int lat0, int lat1) {
   return Field<3>({1, lon0, lat0}, {grid.Nlevp1(), lon1, lat1});
 }
@@ -67,7 +67,7 @@ void AdvanceMinor(const MinorEnvironment& env, const MinorSpecies& species,
   const int count = nlev * nlon;
   const double dz = constants.Dz();
 
-  // trsolv 那一类的列范围（minor.F:146-149）：全局首末各两列不解。
+  // Column range for trsolv (minor.F:146-149): skip first and last two global columns.
   int lonbeg = lon0;
   int lonend = lon1;
   if (lon0 == 1) lonbeg = 3;
@@ -78,7 +78,7 @@ void AdvanceMinor(const MinorEnvironment& env, const MinorSpecies& species,
            static_cast<std::size_t>(nlev) * (i - lon0);
   };
 
-  // salfax(n) = phix(n) - phix(4)（minor.F:138-140）。
+  // salfax(n) = phix(n) - phix(4) (minor.F:138-140).
   const std::array<double, 3> salfax = {species.phix[0] - species.phix[3],
                                         species.phix[1] - species.phix[3],
                                         species.phix[2] - species.phix[3]};
@@ -92,7 +92,7 @@ void AdvanceMinor(const MinorEnvironment& env, const MinorSpecies& species,
   const bool serial_lon = (env.ntask_lon == 1 && lon0 == 1 && lon1 == lon_max);
   const double shapiro = constants.Shapiro();
   if (!serial_lon) {
-    // ---- 第一遍纬度扫描：n-1 层的四阶差分（minor.F:152-174）----
+    // ---- First latitude pass: 4th-order difference at level n-1 (minor.F:152-174) ----
     for (int lat = lat0; lat <= lat1; ++lat) {
       for (int i = lon0; i <= lon1; ++i) {
         const double* __restrict__ p0 =
@@ -116,11 +116,11 @@ void AdvanceMinor(const MinorEnvironment& env, const MinorSpecies& species,
     }
 
     PeriodicLons3d(grid, domain, env.ntask_lon, lev0, lev1, lat0, lat1, &jdif);
-    // 经向四阶差分只读同一 lat 的 i±1/i±2，无需纬度晕区交换，省 4 次/步 ExchangeLats。
+    // Zonal 4th-order difference only reads i±1/i±2 at the same lat, saving 4 ExchangeLats/step.
     ExchangeLonsOnly3d(grid, domain, env.ntask_lon, env.ntask_lat, {&jdif});
   }
 
-  // 第二遍纬度扫描的局部量，形状是 Fortran 的 (lev0:lev1, lon0:lon1)。
+  // Locals for the second latitude pass, shaped as Fortran (lev0:lev1, lon0:lon1).
   static thread_local std::vector<double> hadvec, do2dz, do1dz, dhedz, pso2,
       pso1, pshe, dmdz, xmbar_kh, xmbar_k, tni, s0prod, ex, ax, thdiff, p_coef,
       q_coef, r_coef, f_rhs, eddyp, eddyq, eddyr, jdif_row, smooth_row;
@@ -163,8 +163,9 @@ void AdvanceMinor(const MinorEnvironment& env, const MinorSpecies& species,
     const std::size_t lat_off = static_cast<std::size_t>(lat - lat0) * cnt;
     const std::size_t lat_df_off = static_cast<std::size_t>(lat - lat0) * nl;
 
-    // 经度方向的同一式四阶差分（minor.F:189-194），k 只到 lev1-1。
-    // serial_lon 时逐行算进 67 KB L1 行缓冲（jdif_row -> smooth_row），免去两份 5 MB 3D 场往返。
+    // Same 4th-order difference along longitude (minor.F:189-194), k up to lev1-1.
+    // Under serial_lon, compute row-by-row in 67 KB L1 row buffers (jdif_row ->
+    // smooth_row), avoiding round-trips through two 5 MB 3D fields.
     if (serial_lon) {
       double* __restrict__ jr = jdif_row.data();
       double* __restrict__ sr = smooth_row.data();
@@ -249,7 +250,7 @@ void AdvanceMinor(const MinorEnvironment& env, const MinorSpecies& species,
     HorizontalAdvection(constants, *state, *fcomp, itp, lev0, lev1, lon0, lon1,
                         lon_max, lat, hadvec.data());
 
-    // s0prod = sprod*rmx/xnmbar（minor.F:309-313），只到 lev1-1。
+    // s0prod = sprod*rmx/xnmbar (minor.F:309-313), up to lev1-1 only.
     for (int i = lon0; i <= lon1; ++i) {
       const double* __restrict__ p_prod =
           data.prod.ColumnK(lev0, lev1, i, lat).data();
@@ -678,7 +679,7 @@ void AdvanceMinor(const MinorEnvironment& env, const MinorSpecies& species,
   FilterUpdated(lon_max, &fout, lev0, lev1, lon0, lon1, lat0, lat1, env.filter,
                 3, RingFilterKind::kLinear);
 
-  // ---- 第三/四遍：时间平滑 + 周期列 + 密度下限写回 State（minor.F:550-613）----
+  // ---- Pass 3/4: time smoothing + periodic lons + floor clamp back to State (minor.F:550-613) ----
   const double dts = constants.Dtsmooth();
   const double dtsd2 = constants.DtsmoothDiv2();
   if (serial_lon) {
@@ -737,7 +738,7 @@ void AdvanceMinor(const MinorEnvironment& env, const MinorSpecies& species,
   PeriodicLons3dBatch(grid, domain, env.ntask_lon, lev0, lev1, lat0, lat1,
                       {&fout, &ftm1_out});
 
-  // ---- 第四遍：密度下限并写回 State（minor.F:580-613）----
+  // ---- Pass 4: floor clamp and write back to State (minor.F:580-613) ----
   for (int lat = lat0; lat <= lat1; ++lat) {
     for (int i = lon0; i <= lon1; ++i) {
       double* __restrict__ pfo = fout.ColumnK(lev0, lev1, i, lat).data();

@@ -1,15 +1,23 @@
-! pthreed_ref.F90 — pdynamo `pthreed`（场线垂直插值）的自足参考实现（验证 C++ 移植）。
+! pthreed_ref.F90 -- self-contained reference implementation of pdynamo `pthreed`
+! (field-line vertical interpolation) for validating the C++ port.
 !
-! pthreed（pdynamo.F:1990-2529）串行/全局照抄，仅做替换：
-!   1) 去掉模块/MPI/ESMF 依赖，输入经 bind(C) 注入到同形状数组；
-!   2) 串行化：mp_mag_jslot（跨子域取所需纬度）在全局数组上退化为直接索引
-!      （jslot∈[1,nmlat-1]、jslot+1∈[2,nmlat] 恒在域内）；mp_magpoles/mp_mag_halos/
-!      mp_mag_periodic_f2d 退化为极值/周期直接取数；
-!   3) 2D 电场复用 efield_ref 的 efield2d_core（同一 8i-5 参考）；
-!   4) table(:,2) 内部按 cons.F:488-515 的 7 次 Newton 迭代构建，并输出供对拍。
-! 层索引原为 mlev0..mlev1，平移为 1..nmlev（mlev0 参考底层 -> k=1）。
+! Faithful serial/global copy of pthreed (pdynamo.F:1990-2529) with only these
+! substitutions:
+!   1) Strip module/MPI/ESMF dependencies; inject inputs via bind(C) into
+!      same-shaped arrays;
+!   2) Serialize: mp_mag_jslot (cross-subdomain latitude lookup) reduces to direct
+!      indexing on global arrays (jslot in [1,nmlat-1], jslot+1 in [2,nmlat]
+!      always in bounds); mp_magpoles/mp_mag_halos/mp_mag_periodic_f2d reduce to
+!      direct pole/periodic lookups;
+!   3) Reuse efield2d_core from efield_ref for the 2D electric field (same 8i-5
+!      reference);
+!   4) Build table(:,2) internally via the 7-iteration Newton loop from
+!      cons.F:488-515 and export it for comparison.
+! Original level indices mlev0..mlev1 are shifted to 1..nmlev (mlev0 reference
+! bottom -> k=1).
 !
-! gfortran -fdefault-real-8 -fdefault-double-8：real 为 8 字节，与 real(c_double) 同 kind。
+! gfortran -fdefault-real-8 -fdefault-double-8: real is 8 bytes, same kind as
+! real(c_double).
 module pthreed_ref
   use, intrinsic :: iso_c_binding
   use efield_ref, only: efield2d_core
@@ -18,7 +26,7 @@ module pthreed_ref
 contains
 
 !-----------------------------------------------------------------------
-! consdyn 的 table(:,2)（cons.F:488-515）。pi=4*atan(1)（consdyn 用法）。
+! table(:,2) from consdyn (cons.F:488-515). pi=4*atan(1) (consdyn convention).
   subroutine build_table(table2)
     implicit none
     real,intent(out) :: table2(91)
@@ -52,7 +60,7 @@ contains
   end subroutine build_table
 
 !-----------------------------------------------------------------------
-! pthreed 串行主体。
+! Serial body of pthreed.
   subroutine pthreed_core(nmlat,nmlon,nmlev,re,r0,phim2d,zpotm3d,ylatm, &
        dt0dts,dt1dts,rcos0s, phim3d,ed13d,ed23d,ephi3d,elam3d,emz3d, &
        ed1,ed2,ephi,elam, table2out)
@@ -80,17 +88,18 @@ contains
     dlatm = pi/float(nmlat-1)
     r0m = r0*1.e-2
 
-! 1) 2D 电场（复用 8i-5 参考）。
+! 1) 2D electric field (reusing 8i-5 reference).
     call efield2d_core(nmlat,nmlon,r0,phim2d,dt0dts,dt1dts,rcos0s, &
        ed1,ed2,ephi,elam)
 
-! table(:,2)（内部构建，供对拍输出）。
+! table(:,2) (built internally and exported for comparison).
     call build_table(table2)
     table2out = table2
 
     phim3d=0.; ed13d=0.; ed23d=0.; ephi3d=0.; elam3d=0.; emz3d=0.
 
-! 2) 场线垂直插值（固定经度纬度线性插值），j=2..nmlat-1、i=1..nmlon。
+! 2) Field-line vertical interpolation (linear in latitude at fixed longitude),
+!    j=2..nmlat-1, i=1..nmlon.
     do k=1,nmlev
       do j=2,nmlat-1
         sym = 1.
@@ -121,7 +130,8 @@ contains
       enddo
     enddo
 
-! 3) 极点：phim3d 取经向均值，其余取 2D 极值；elam3d 由 ed2 换算。
+! 3) Poles: phim3d takes the zonal mean; others take 2D pole values;
+!    elam3d is converted from ed2.
     phims = 0.; phimn = 0.
     do i=1,nmlon
       phims = phims+phim2d(i,1)
@@ -145,7 +155,8 @@ contains
       enddo
     enddo
 
-! 4) emz3d = -(phim3d(k+1)-phim3d(k-1))，k=2..nmlev-1；顶/底复制邻层。
+! 4) emz3d = -(phim3d(k+1)-phim3d(k-1)) for k=2..nmlev-1; copy adjacent level at
+!    top/bottom.
     do k=2,nmlev-1
       do j=1,nmlat
         do i=1,nmlon
@@ -160,7 +171,7 @@ contains
       enddo
     enddo
 
-! 5) 经度周期：列 nmlonp1 = 列 1（全纬、全层）。
+! 5) Longitude periodicity: column nmlonp1 = column 1 (all lats, all levels).
     do k=1,nmlev
       do j=1,nmlat
         phim3d(nmlonp1,j,k) = phim3d(1,j,k)
@@ -174,7 +185,7 @@ contains
   end subroutine pthreed_core
 
 !-----------------------------------------------------------------------
-! bind(C) 包装：扁平缓冲（C++ 行主序）↔ 列主序转置。
+! bind(C) wrapper: flat buffer (C++ row-major) <-> column-major transpose.
   subroutine tiegcm_pthreed(cnmlat,cnmlon,cnmlev,cre,cr0,cphim2d,czpotm3d, &
        cylatm,cdt0dts,cdt1dts,crcos0s, cphim3d,ced13d,ced23d,cephid3d, &
        celamd3d,cemz3d, ced1,ced2,cephi,celam, ctable2) bind(C)

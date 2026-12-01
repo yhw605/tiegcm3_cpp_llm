@@ -18,12 +18,15 @@
 
 namespace tiegcm {
 
-// PrepareDynamoInputs 的分段计时（TIEGCM_PHASE_TIMING=1）。`Mark(slot)` 记的是
-// 「上一次锚点到此刻」，所以槽号按代码顺序指代它**上面**那一段：regrid3d 是七个
-// 3D 场的整域重网格（只有 owner 在算），exchange 是把收件人要的那几行发出去的那次
-// Alltoallv——这一段才是按 rank 切开的动机。exchange 再拆三格（x_pack 打包、x_mpi
-// 集合通信含等 owner、x_scatter 给整域数组补零并拆包），因为「发的字节」已经不是
-// 瓶颈之后，只有这三格能指出该动哪一个（20 号 §6.61）。
+// Phase timing for PrepareDynamoInputs (TIEGCM_PHASE_TIMING=1). `Mark(slot)`
+// records elapsed time since the previous anchor, so in code order each slot
+// corresponds to the section **above** it: regrid3d is full-domain regridding of
+// the 7 3D fields (computed only on owners); exchange is the Alltoallv sending
+// only the rows each receiver needs -- which is why work is split across ranks.
+// exchange is subdivided into three slots (x_pack, x_mpi including waiting for
+// owners, x_scatter zero-filling full-domain arrays and unpacking), because once
+// bytes sent ceased to be the bottleneck, only these three slots pinpoint which
+// part to optimize (doc 20 §6.61).
 PhaseProbe g_prep_probe("prep", {"extrap", "adotv", "regrid3d", "regrid2d",
                                  "zmag", "move", "exchange", "meq", "x_pack",
                                  "x_mpi", "x_scatter"});
@@ -51,11 +54,13 @@ std::size_t HorAt(int nlon, int i, int j) {
   return static_cast<std::size_t>(j - 1) * nlon + (i - 1);
 }
 
-// 同一节点上的共享窗口（十段：ped hall z un vn wn je1 je2 adotv1 adotv2）。
-// 每个 rank 先把本块的模式层写进前六段，电流的两个 root 再把 je 写进后两段；
-// 这里用两次 Win_sync+Barrier 把「按纬圈外推 / adotv」和「本带重网格」分开。
-// 纬圈不重叠，所以外推没有数据竞争；重网格读的是已经发布的整域。不再做
-// 整场收集，也不再让一个 owner 扛整颗地球（那一等就是 prep 的 x_mpi）。
+// Intra-node shared window (10 segments: ped hall z un vn wn je1 je2 adotv1 adotv2).
+// Each rank writes its own block's model levels into the first 6 segments, and
+// the two current roots write je into the next 2 segments; two Win_sync+Barrier
+// calls separate "per-latitude-ring extrapolation / adotv" from "band regridding".
+// Latitude rings are disjoint so extrapolation is race-free; regridding reads
+// the already-published full domain. Eliminates full-field gathers and prevents
+// one owner from carrying the whole globe (that wait was prep's x_mpi).
 MPI_Win g_shared_win = MPI_WIN_NULL;
 
 void SharedPublish() {
@@ -112,7 +117,7 @@ bool SharedBase(std::size_t n_one, double** ten) {
     MPI_Win_lock_all(0, g_shared_win);
     have = need;
     cached_size = size;
-    // 窗口只建一次。后面按「本 rank 的纬圈」覆盖，je 的外推层保持分配时的 0。
+    // Window is allocated once. Subsequent writes overwrite only this rank's latitude rings; je extrapolated levels stay at their initial 0.
     (void)local;
   }
   MPI_Aint sz = 0;
@@ -461,14 +466,16 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
 
   const std::size_t ngeo =
       static_cast<std::size_t>(nlon) * nlat * static_cast<std::size_t>(nmlev);
-  // 七个动态 3D 场按 rank 分工重网格（下面那段），所以一个 rank 只需要准备**它
-  // 自己那几场**的源数组：整球一份是 5.2 MB，十场全建就是每步 52 MB 的写入，而
-  // np16 下每个 rank 平均只用到一场。依赖关系是 ped/hall/adotv 要 z（外推的标高
-  // 与尺度都从 z 来），adotv 还要 un/vn/wn，je1/je2 只要自己。
+  // The 7 dynamic 3D fields are distributed across ranks for regridding (below),
+  // so each rank only prepares source arrays for **its own** fields: one full-globe
+  // field is 5.2 MB, so building all 10 would write 52 MB/step, whereas at np16
+  // each rank uses ~1 field on average. Dependencies: ped/hall/adotv need z
+  // (extrapolation scale height and scaling come from z), adotv also needs
+  // un/vn/wn, and je1/je2 need only themselves.
   int mpi_size = 1;
   int mpi_rank = 0;
   LocalComm(&mpi_size, &mpi_rank);
-  // 建哪几份源数组由共享的调度表决定（驱动的收集用的是同一份，见 dynamo_inputs.h）。
+  // Which source arrays to build is governed by the shared schedule (also used by driver gather; see dynamo_inputs.h).
   const auto owns = [&](const int f) {
     return mpi_size == 1 || f % mpi_size == mpi_rank;
   };
@@ -488,7 +495,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
   z.resize(need_z ? ngeo : 0);
   ped.resize(need_ped ? ngeo : 0);
   hall.resize(need_hall ? ngeo : 0);
-  // je1/je2 在外推段（p<=extra）不写，那几格必须保持 0——与原来构造时的 0 一致。
+  // je1/je2 are not written in the extrapolated range (p<=extra); those cells must stay 0 as originally constructed.
   je1.assign(need_je1 ? ngeo : 0, 0.0);
   je2.assign(need_je2 ? ngeo : 0, 0.0);
   g_prep_probe.Restart();
@@ -520,8 +527,9 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
           je2[dst] = geo.je2[src];
         }
       }
-      // 外推段：z 是自洽的标高线性外推，ped/hall 用它做标高定标，速度取常值。
-      // 没分到的场整段跳过，表达式一个没动。
+      // Extrapolation range: z uses self-consistent linear extrapolation in log-pressure
+      // height, ped/hall scale exponentially with z, and velocities stay constant.
+      // Unassigned fields are skipped completely; expressions are unchanged.
       const std::size_t bot = GeoAt(nlon, nmlev, i, j, extra + 1);
       const double z1 = need_z ? z[bot] : 0.0;
       const double ped1 = need_ped ? ped[bot] : 0.0;
@@ -576,16 +584,16 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
       adota1[h] = (d11 * d11 + d21 * d21 + d31 * d31) / dee;
       adota2[h] = (d12 * d12 + d22 * d22 + d32 * d32) / dee;
       a1dta2[h] = (d11 * d12 + d21 * d22 + d31 * d32) / dee;
-      // adotv 的两场各归自己的 rank；没分到就整段跳过（上面那批二维量照算，
-      // 它们喂的是五个静态二维重网格）。
+      // Each of the two adotv fields belongs to its own rank; skip if unassigned
+      // (the 2D quantities above still run to feed the 5 static 2D regrids).
       for (int p = 1; need_vel && p <= nmlev - 1; ++p) {
         const double half = 0.5 * (z[GeoAt(nlon, nmlev, i, j, p)] +
                                    z[GeoAt(nlon, nmlev, i, j, p + 1)]);
         const double r0or = kR0Cm / (kR0Cm + half - kH0Cm);
-        // `x**1.5` 写成 `x*sqrt(x)`：同一条表达式，只是不再走 libm 的通用 pow。
-        // np16 下这一格（`adotv` 0.022–0.023 秒/步，只在两个 owner rank 上）比 ESMF
-        // 的整场重网格还贵，就是因为 663k 次 pow 每次要 30 纳秒上下。差在 ≤2 ULP，
-        // 按 20 号 §6.81 的容差口径立案（20 号 §6.82）。
+        // Write `x**1.5` as `x*sqrt(x)`: same expression, just avoiding libm's generic pow.
+        // At np16 this step (`adotv` 0.022-0.023 s/step, on just two owner ranks) cost more
+        // than ESMF full-field regridding because 663k pow calls take ~30 ns each. Differs
+        // by <=2 ULP, within doc 20 §6.81 tolerances (doc 20 §6.82).
         const double rat1 = 1.0e-2 * (r0or * std::sqrt(r0or));
         const std::size_t at = GeoAt(nlon, nmlev, i, j, p);
         if (owns(2)) {
@@ -612,15 +620,18 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
     return dst;
   };
 
-  // 七个随时间变的 3D 场分给 rank：第 f 个由 f % size 号 rank 重网格。发出去的只有
-  // 收件人真正会读的那几行——磁纬带 `DynamoMagBandFor`（场线积分与 pthreed 现在共用
-  // 同一条带，见 dynamo_pthreed.h）加上赤道那一行（`copy_eq` 只读它），七场拼进同一次
-  // Alltoallv。**数组本身就按窗口分配**：整域那份每 rank 每步要 memset/缺页 27.8 MB，
-  // 探针量到的是 0.02 秒（20 号 §6.61 的 x_scatter），而窗口在 np16 只有 8 行。
+  // Distribute the 7 time-varying 3D fields across ranks: field f is regridded by
+  // rank f % size. Only rows the receiver actually reads are sent -- magnetic
+  // latitude band `DynamoMagBandFor` (shared by field-line integration and pthreed;
+  // see dynamo_pthreed.h) plus the equator row (`copy_eq` reads only it), packed
+  // into a single Alltoallv. **Arrays themselves are window-allocated**: full-domain
+  // buffers would memset/page-fault 27.8 MB per rank per step (0.02 s in x_scatter,
+  // doc 20 §6.61), whereas a window at np16 has only 8 rows.
   const std::vector<const std::vector<double>*> sources = {
       &ped, &hall, &adotv1, &adotv2, &je1, &je2, &z};
-  // 一次性对照（TIEGCM_REGRID_CHECK=1）：同一份场分别走 ESMF 整场路由与仓库自己的
-  // 双线性地图，报最大相对差。用来判定「按目的行切开重网格」是否在容差内。
+  // One-shot comparison (TIEGCM_REGRID_CHECK=1): run the same fields through both
+  // ESMF full-field route and our bilinear map and report max relative difference,
+  // to verify whether per-destination-row regridding stays within tolerance.
   if (const char* chk = std::getenv("TIEGCM_REGRID_CHECK");
       chk && chk[0] == '1') {
     std::vector<double> slon(static_cast<std::size_t>(nlon) * nlat);
@@ -631,22 +642,23 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
         slat[static_cast<std::size_t>(j) * nlon + i] = routes.geo_lat_deg[j];
       }
     }
-    // 参照必须是 ESMF 的 apply，而自有地图现在是默认——这一段里先把它关掉。
+    // Reference must be ESMF's apply, whereas own map is now default -- disable it here.
     const bool own_saved = EsmfSetUseOwn(*routes.routes, false);
     RegridMap own = BuildBilinearMap(nlon, nlat, slon, slat, routes.mag_lon_deg,
                                      routes.mag_lat_deg);
-    // TIEGCM_REGRID_EXTRACT=1 时把 ESMF 的四权重从路由里反解进这张地图——那才是
-    // `TIEGCM_OWN_REGRID` 生产路径实际用的地图，对拍要打的是它（20 号 §6.96）。
+    // When TIEGCM_REGRID_EXTRACT=1, extract ESMF's 4 weights from the route into this map --
+    // that is the map actually used on the `TIEGCM_OWN_REGRID` production path (doc 20 §6.96).
     if (const char* x = std::getenv("TIEGCM_REGRID_EXTRACT");
         x != nullptr && x[0] == '1') {
       std::fprintf(stderr, "[regridcheck] 反解出四权重的目的点 %d 个\n",
                    EsmfExtractOwnWeights(*routes.routes, &own));
     }
-    // 平移扫描：ESMF 对 CENTER 错开的场是按**单元中心**做双线性的（内部先把
-    // 坐标膨胀成角点网格再 unfudge），而 `regrid.cc` 是把给定坐标当**结点**用。
-    // 两者差半个格子。若把目的点平移 ±半步后最大相对差塌到舍入级，就证明这 98%
-    // 的差是这一条来的，而不是权重公式写错（20 号 §6.68 留的问号）。
-    constexpr double kHalf = 1.25;  // 地理网格 2.5° 的半步
+    // Shift scan: for CENTER-staggered fields ESMF performs bilinear interpolation on
+    // **cell centers** (internally inflating coordinates into a corner grid and unfudging),
+    // whereas `regrid.cc` treats given coordinates as **nodes** -- differing by half a cell.
+    // If shifting destination points by +-half step collapses max relative error to roundoff,
+    // that explains 98% of the discrepancy rather than a weight-formula bug (doc 20 §6.68).
+    constexpr double kHalf = 1.25;  // half-step of 2.5 deg geographic grid
     const double shifts[5][2] = {{0.0, 0.0},
                                  {kHalf, kHalf},
                                  {-kHalf, -kHalf},
@@ -660,21 +672,23 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
       EsmfGeoToMag(*routes.routes, nmlev, src, a);
       ApplyRegrid(own, nmlev, src, b);
       double md = 0.0, mr = 0.0, absmax = 0.0;
-      // 顺带报出「最大相对差发生在哪个目的点、它的地理纬度是多少、源网格的纬度区间是
-      // 多少」——用来判断差异是不是集中在源范围之外（磁网格极区点会落到源网格之外）。
+      // Also report where max relative error occurs, its geographic latitude, and the
+      // source grid latitude span -- to check if errors cluster outside source coverage
+      // (polar magnetic grid points fall outside the geographic source grid).
       double worst_lat = 0.0;
       std::size_t worst_i = 0, worst_j = 0;
       const std::size_t nlev_s = static_cast<std::size_t>(nmlev);
-      // 分类：差是不是只发生在「ESMF 根本不写」的格子上。目的场在 apply 前被
-      // 清零（§6.71），所以 ESMF 未写的格子在这里恰好是 0.0；把它们和真正的
-      // 定位差分开，才知道换引擎要复现的是哪一类。
+      // Classify whether differences occur only on cells ESMF never writes. Destination
+      // fields are zeroed before apply (§6.71), so unwritten ESMF cells are 0.0 here;
+      // separating those from true positioning differences clarifies what a custom engine must match.
       std::size_t n_esmf_zero = 0, n_both = 0, n_ours_zero = 0;
       double ours_only_max = 0.0, ours_zero_max = 0.0;
       double true_mr = 0.0;
       std::size_t n_in = 0, band_big[4] = {};
       double md_in = 0.0, mr_in = 0.0;
-      // 按「这个点的权重是从 ESMF 反解的还是解析的」分类统计差值：反解那批应当只有
-      // 舍入级，剩下的差就归解析退回的那批点与极点环（20 号 §6.97）。
+      // Break down error statistics by weight source (extracted from ESMF vs analytic):
+      // extracted points should be at roundoff; remaining diffs belong to analytic fallbacks
+      // and polar rings (doc 20 §6.97).
       std::size_t n_w = 0, n_fb = 0, n_pl = 0;
       double md_w = 0.0, md_fb = 0.0, md_pl = 0.0;
       std::size_t true_i = 0, true_j = 0, true_k = 0;
@@ -761,10 +775,11 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
           " >88）%zu %zu %zu %zu\n",
           n_in, md_in, mr_in, band_big[0], band_big[1], band_big[2],
           band_big[3]);
-      // 平移扫描：ESMF 对 CENTER 错开的源场按**单元中心**做双线性（先把坐标
-      // 膨胀成角点网格再 unfudge），而 regrid.cc 把给定坐标当**结点**。两者差半个
-      // 格子。若平移 ±半步后最大相对差塌到舍入级，这 98% 的差就是这一条（§6.68
-      // 留的问号），换引擎要复现的就是「半步 + 单元中心」那套定位。
+      // Shift scan: for CENTER-staggered source fields ESMF performs bilinear interpolation on
+      // **cell centers** (inflating coordinates into a corner grid then unfudging), whereas
+      // regrid.cc treats given coordinates as **nodes**, differing by half a cell. If shifting
+      // +-half step collapses max relative error to roundoff, that accounts for the 98% gap
+      // (open question in §6.68), and a custom engine needs "half-step + cell-center" placement.
       std::vector<double> shift_dst(a.size());
       for (const auto& sh : shifts) {
         std::vector<double> dlon(routes.mag_lon_deg.size());
@@ -788,11 +803,11 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
                      "%.3e 最大相对差 %.3e\n",
                      sh[0], sh[1], smd, smr);
       }
-      // 权重探针（只在第 0 场做一次）：给源网格的某个单元灌 1、其余 0，走 ESMF
-      // 一次整场 apply，读同一个目的点的返回值——那就是 ESMF 对这个目的点给的权重。
-      // 目的点取中纬的磁网格 i=40 j=50，扫它周围 8×8 个源单元；把 ESMF 的支撑集与
-      // 权重和 `regrid.cc` 的 (i0,j0,fx,fy) 并排打出来，就能判定那 98% 的差到底来自
-      // 哪一种定位/加权（结点双线性、单元中心 unfudge，还是球面大圆）。
+      // Weight probe (run once on field 0): set a single source cell to 1 and all others
+      // to 0, run one full-field ESMF apply, and read back the target point -- giving ESMF's
+      // exact weights for that destination. Using mid-latitude magnetic point i=40, j=50,
+      // scan its surrounding 8x8 source cells and print ESMF's support and weights alongside
+      // `regrid.cc`'s (i0, j0, fx, fy) to pinpoint the positioning/weighting scheme.
       if (f == 0) {
         const int pd_i = 40, pd_j = 50;
         const std::size_t d = static_cast<std::size_t>(pd_j - 1) * nmlonp1 +
@@ -830,10 +845,10 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
             }
           }
         }
-        // 斜坡场：src = 源结点的行号（或列号）。因为行号只随 j 变，目的点的返回值
-        // 恰好是 j0 + fy ⇒ 一次 apply 就给出**所有** 7760 个目的点上 ESMF 的 fy
-        // （列号同理给 fx）。把它和我们的 (fx, fy) 以及「按 sin(纬) 均匀」的假设
-        // 并排比，才知道那 98% 的差到底是哪一种定位。
+        // Ramp field: src = source node row (or column) index. Because row index varies only
+        // with j, the target value is exactly j0 + fy -> one apply yields ESMF's fy for **all**
+        // 7760 destination points (and column index yields fx). Comparing against our (fx, fy)
+        // and the "uniform in sin(lat)" hypothesis identifies the exact placement rule.
         std::vector<double> ramp_j(
             static_cast<std::size_t>(nlon) * nlat * nmlev, 0.0);
         std::vector<double> ramp_i(ramp_j.size(), 0.0);
@@ -851,7 +866,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
         std::vector<double> vj(a.size()), vi(a.size());
         EsmfGeoToMag(*routes.routes, nmlev, ramp_j, vj);
         EsmfGeoToMag(*routes.routes, nmlev, ramp_i, vi);
-        const int klat[6] = {0, 15, 30, 45, 60, 75};  // 按 |地理纬| 分档
+        const int klat[6] = {0, 15, 30, 45, 60, 75};  // binned by |geographic lat|
         double dfx_max[6] = {}, dfy_max[6] = {}, dfsin_max[6] = {};
         double dfy_sum[6] = {}, dfy_sin_sum[6] = {};
         long dfy_cnt[6] = {};
@@ -868,7 +883,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
           }
           const double fy_es = vj[static_cast<std::size_t>(q) * nmlev] - j0;
           const double dfy = fy_es - own.fy[q];
-          // 同一目的点按「sin(纬) 均匀」的分数
+          // Fraction at the same destination under "uniform in sin(lat)"
           const double la0 = slat[static_cast<std::size_t>(j0) * nlon];
           const double la1 =
               slat[static_cast<std::size_t>(std::min(j0 + 1, nlat - 1)) * nlon];
@@ -882,7 +897,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
           dfy_sum[band] += dfy;
           dfy_sin_sum[band] += dfsin;
           ++dfy_cnt[band];
-          if (i0 != nlon - 1) {  // 源网格接缝那列的 i1 回绕，跳过
+          if (i0 != nlon - 1) {  // skip seam column where source i1 wraps around
             const double fx_es = vi[static_cast<std::size_t>(q) * nmlev] - i0;
             if (std::fabs(fx_es - own.fx[q]) > dfx_max[band])
               dfx_max[band] = std::fabs(fx_es - own.fx[q]);
@@ -892,8 +907,9 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
                      "[regridprobe]   |fy| 差按纬度带（max/mean）与 sin 假设、"
                      "|fx| 差：\n");
         {
-          // 极圈点（我们的地图判成「整圈平均」的那批）：ESMF 给的等效源行号是多少？
-          // 恰是最外结点行号 ⇒ 它钳位或做环平均；大于它 ⇒ 它沿最后两个结点外插。
+          // Polar-ring points (classified as "ring average" by our map): what effective
+          // source row index does ESMF give? Equal to outermost node row => clamps or ring-averages;
+          // larger => extrapolates along the last two node rows.
           double row_min = 1e30, row_max = -1e30;
           std::size_t n_pole = 0;
           for (int q = 0; q < n_dst; ++q) {
@@ -908,9 +924,9 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
               "[regridprobe]   我方 pole_row 点 %zu 个：ESMF 的等效源行号 "
               "[%.6f, %.6f]，最外结点行号 %d\n",
               n_pole, row_min, row_max, nlat - 1);
-          // 第二个判据（用「列号」斜坡）：环平均对任何目的点都给出 (nlon-1)/2；
-          // 「把纬度钳到最外结点行、再沿经度插值」会给出该点自己的 i0+fx。两者只在
-          // 这一批点上分歧，所以一个场就能分开这两种规则。
+          // Second criterion (via column-index ramp): ring average yields (nlon-1)/2 for any
+          // destination point, whereas clamping lat to the outermost node row and interpolating
+          // in longitude yields that point's own i0+fx. They differ only on this subset.
           const double dl = slon[1] - slon[0];
           for (int q = 0; q < n_dst; ++q) {
             if (own.pole_row[q] < 0) continue;
@@ -931,11 +947,11 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
           }
         }
         {
-          // 越出源纬度范围的点（源结点网格覆盖 ±88.75，磁网格极区有 6 个点在外面）：
-          // 「整圈平均」和「钳位+沿经插值」两种规则都对不上 ESMF 的返回值，所以把
-          // ESMF 的支撑集直接扫出来——给源网格的每个单元灌 1、其余灌 0，一次 apply
-          // 读出它对每个目的点的权重。只扫南北各三行，864 次 apply ≈ 5 秒，且只在
-          // TIEGCM_REGRID_STENCIL=1 时做。
+          // Points outside source latitude coverage (source nodes span +-88.75 deg; 6 polar
+          // magnetic points fall outside): neither "ring average" nor "clamp + lon interp"
+          // matches ESMF, so scan ESMF's stencil directly by setting one source cell to 1 and
+          // the rest to 0 per apply. Only scans the 3 outermost north/south rows (864 applies ~ 5 s),
+          // and only when TIEGCM_REGRID_STENCIL=1.
           const char* se = std::getenv("TIEGCM_REGRID_STENCIL");
           if (se != nullptr && se[0] == '1') {
             std::vector<int> fringe;
@@ -1003,9 +1019,9 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
                        dfy_cnt[b]);
         }
         {
-          // 差值最大的 12 个目的点，连它们的定位与 ESMF 的隐含分数一起打出来——
-          // 绝大多数点已经在舍入级，剩下的少数「离群点」才是换引擎的门槛，得知道
-          // 它们是不是聚在接缝、格角或某个特定的源单元里。
+          // Print the top 12 worst destination points with their coordinates and ESMF's implied
+          // fractions -- most points are already at roundoff, so these few outliers determine
+          // whether an engine swap clears the bar (seams, corners, or specific source cells).
           std::vector<double> perq(static_cast<std::size_t>(n_dst), 0.0);
           for (std::size_t n = 0; n < a.size(); ++n) {
             const double d = std::fabs(a[n] - b[n]);
@@ -1022,7 +1038,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
               }
             }
             if (!(bv > 0.0)) break;
-            perq[best] = -1.0;  // 这一名已经取走
+            perq[best] = -1.0;  // mark this rank as consumed
             const int jj = static_cast<int>(best) / nmlonp1;
             const int ii = static_cast<int>(best) - jj * nmlonp1;
             const int j0 = own.j0[best], i0 = own.i0[best];
@@ -1039,9 +1055,9 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
                          fx_es, fy_es);
           }
         }
-        // 把 ESMF 的 (fx, fy) 与我们的并排写到一个旁路文件，好让「ESMF 的分数到底
-        // 怎么算的」能在机器外拟合（球面双线性反演、面积比、大圆参数……都在同一份
-        // 数据上试，不必每次改公式都重跑模型）。TIEGCM_REGRID_DUMP=<路径> 才写。
+        // Dump ESMF's (fx, fy) alongside ours to a sidecar file so offline fitting (spherical
+        // bilinear inversion, area ratios, great-circle parameters, etc.) can test hypotheses
+        // without rerunning the model. Written only when TIEGCM_REGRID_DUMP=<path> is set.
         const char* dump_path = std::getenv("TIEGCM_REGRID_DUMP");
         if (dump_path != nullptr) {
           std::FILE* fp = std::fopen(dump_path, "w");
@@ -1073,9 +1089,9 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
     EsmfSetUseOwn(*routes.routes, own_saved);
   }
 
-  // 换引擎值不值：同一份 geo→mag 的三维场，把 ESMF 的 apply 与我们自己的
-  // ApplyRegrid（地图只建一次，与路由句柄同一口径）各跑 20 次计时。
-  // TIEGCM_REGRID_BENCH=1 才跑，np1、真实网格。
+  // Benchmark whether switching engines pays off: time 20 calls each of ESMF apply vs our
+  // ApplyRegrid (map built once, matching the route handle) on the same geo->mag 3D field.
+  // Runs only when TIEGCM_REGRID_BENCH=1 on np1 with the real grid.
   if (const char* b = std::getenv("TIEGCM_REGRID_BENCH"); b && b[0] == '1') {
     const std::vector<double>& src = *sources[0];
     std::vector<double> dst(static_cast<std::size_t>(n_dst) * nmlev, 0.0);
@@ -1110,7 +1126,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
   const std::size_t src_size = static_cast<std::size_t>(n_dst) * nmlev;
   const std::size_t row = static_cast<std::size_t>(nmlonp1) * nmlev;
   const int jeq = (nmlat + 1) / 2;
-  // 收件行表：每个 rank 的带（升序）+ 落在带外的赤道行（排在末尾）。
+  // Receiver row table: each rank's band (ascending) plus the equator row at the end if outside the band.
   std::vector<std::vector<int>> rows(mpi_size);
   for (int r = 0; r < mpi_size; ++r) {
     const DynamoMagBand b = DynamoMagBandFor(mpi_size, r, nmlat);
@@ -1133,7 +1149,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
       for (int f = 0; f < nsrc; ++f) c += (f % mpi_size == s) ? 1 : 0;
       return c;
     };
-    // np1 没有切分：窗口就是整域，直接用自己的重网格结果（src_size 那份）。
+    // No split at np1: the window is the full domain, so use our local regridded data directly.
     std::vector<double> local(static_cast<std::size_t>(owned(mpi_rank)) *
                               src_size);
     {
@@ -1163,7 +1179,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
         rcv_displs[s] = tr;
         tr += rcv_counts[s];
       }
-      // 段序：收件人行表（升序）为最内层，外层是收件人名下升序的场号。
+      // Segment order: receiver row list (ascending) innermost, owned field index (ascending) outermost.
       std::vector<double> sbuf(static_cast<std::size_t>(ts));
       for (int r = 0; r < mpi_size; ++r) {
         std::size_t at = static_cast<std::size_t>(snd_displs[r]);
@@ -1238,7 +1254,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
   in.be3_mag = to_mag_2d(be3);
   g_prep_probe.Mark(3);
 
-  // zpot 与那七场同一个窗口，所以换算是一次线性扫描（行数只剩窗口的 8 行）。
+  // zpot shares the same window as the 7 fields, so conversion is a single linear scan (only 8 window rows).
   out.zpot_raw_km.resize(win_size);
   in.zpot_mag.resize(win_size);
   std::vector<double> z_mag = std::move(mag[6]);
@@ -1256,7 +1272,7 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
   in.adotv2_meq.resize(neq);
   in.je1pg_meq.resize(neq);
   in.je2pg_meq.resize(neq);
-  // 赤道行在窗口里的位置（带外时是末行；整域恒等时就是 jeq-1）。
+  // Equator row offset within the window (last row if outside band; jeq-1 for full-domain identity).
   const std::size_t eq_row =
       static_cast<std::size_t>(window.slot(jeq, jeq)) * nmlonp1;
   auto copy_eq = [nmlonp1, nmlev, eq_row](const std::vector<double>& src,

@@ -1,7 +1,8 @@
-// ComputeIonDrag 的逐纬度编排（lamdas 接线，dynamics.F:418-441）。
-// 内核 lamdas 本身由 test_conductivity 检验，这里只管接线：模型经度到磁点列的
-// 换算、写回的下标范围与全层/半层约定、时间层级、次要离子确实进了输入。
-// 与 Fortran 的逐点对拍在 test_fortran_reference。
+// Per-latitude orchestration of ComputeIonDrag (lamdas wiring, dynamics.F:418-441).
+// The lamdas kernel itself is tested by test_conductivity; this file verifies only
+// the wiring: model-longitude to magnetic-column mapping, writeback index bounds,
+// full/half-level conventions, time levels, and that minor ions enter the inputs.
+// Pointwise comparison against Fortran is in test_fortran_reference.
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -23,11 +24,12 @@ namespace {
 using tiegcm::testing::CachedMagField;
 using tiegcm::testing::LoadOneDayGrid;
 
-// 没被请求的格子先填上这个哨兵：它不可能由 lamdas 产生（电导率与拖曳系数的
-// 量级在 1e-20..1e7），所以事后还是哨兵就等于「没写过」。
+// Pre-fill unrequested cells with this sentinel: lamdas cannot produce it
+// (conductivities and drag coefficients are ~1e-20..1e7), so any cell still
+// holding the sentinel afterward was never written.
 constexpr double kSentinel = 1.0e99;
 
-// lamdas.F 的阿伏伽德罗常数。
+// Avogadro's constant from lamdas.F.
 constexpr double kAvo = 6.023e23;
 
 constexpr int kLon0 = 5;
@@ -35,8 +37,8 @@ constexpr int kLon1 = 12;
 constexpr int kLat0 = 30;
 constexpr int kLat1 = 36;
 
-// 半层电导率到 lamdaNtmp 的比例（lamdas.F:302-309）：
-// lamdaNtmp = sigma*(1e-4*B)^2*Avo/(1e3*xnmbar)。
+// Scaling factor from half-level conductivity to lamdaNtmp (lamdas.F:302-309):
+// lamdaNtmp = sigma*(1e-4*B)^2*Avo/(1e3*xnmbar).
 [[nodiscard]] double LamdaFactor(const double bmod2, const double xnmbar) {
   const double tesla = 1.0e-4 * bmod2;
   return tesla * tesla * kAvo / (1.0e3 * xnmbar);
@@ -59,8 +61,8 @@ class IonDragTest : public ::testing::Test {
     FillAtmosphere();
   }
 
-  // 随 k、i 都变化的合成大气，这样任何把 k 或 i 接错的写回都会露出来。
-  // 两个时间层都填，且数值不同（时间层级那条用例要用）。
+  // Synthetic atmosphere varying in both k and i so any miswired k or i writeback
+  // shows up. Populates both time levels with distinct values (for the time-level test).
   void FillAtmosphere() {
     const int nlev = grid_.Nlevp1();
     for (int t = 0; t < 2; ++t) {
@@ -85,7 +87,7 @@ class IonDragTest : public ::testing::Test {
             (*state_).op(k, i, j, t) = 5.0e3 + 1.0e3 * k;
             (*state_).o2p(k, i, j, t) = 2.0e4 * std::exp(-0.08 * (k - 1));
           }
-          // n2 与次要离子、电场都没有时间维。
+          // n2, minor ions, and electric field have no time dimension.
           for (int k = 1; k <= nlev; ++k) {
             (*state_).n2(k, i, j) = n2;
             (*state_).nplus(k, i, j) = 0.0;
@@ -107,7 +109,7 @@ class IonDragTest : public ::testing::Test {
     return mag_.bmod2[mag_.Idx(tiegcm::InteriorLon(i, mag_.nlon), j)];
   }
 
-  // lamdas.F:143-152 的倾角截断与旋转因子，独立按 MagFieldDerived 现算。
+  // Dip-angle clamping and rotation factors from lamdas.F:143-152, computed independently from MagFieldDerived.
   void Rotation(const int i, const int j, double* rot_xx, double* rot_yy,
                 double* rot_xy, double* sin_dip) const {
     const std::size_t x = mag_.Idx(tiegcm::InteriorLon(i, mag_.nlon), j);
@@ -127,8 +129,8 @@ class IonDragTest : public ::testing::Test {
   std::unique_ptr<tiegcm::State> state_;
 };
 
-// magdyn 把内点列存在模型经度 i+2 上，两端各两个周期点。独立参照是按经度取模，
-// 与 Fortran 的下标推导无关。
+// magdyn stores interior columns at model longitude i+2, with two periodic columns
+// on each end. The independent reference wraps longitude modulo nlon, without relying on Fortran index formulas.
 TEST(IonDragMapping, ModelLongitudeWrapsLikeTheGeographicGrid) {
   const int nlon = 144;
   for (int i = 1; i <= nlon + 4; ++i) {
@@ -137,7 +139,7 @@ TEST(IonDragMapping, ModelLongitudeWrapsLikeTheGeographicGrid) {
   }
 }
 
-// 只写请求的 (k,i,j)：±2 晕区一个字节都不动，电导率止于半层，拖曳系数铺满全层。
+// Writes only the requested (k,i,j) box: +-2 halos are untouched byte-for-byte, conductivities stop at half-levels, drag coefficients cover all full levels.
 TEST_F(IonDragTest, WritesOnlyTheRequestedBox) {
   const int nlev = grid_.Nlevp1();
   std::vector<tiegcm::Field<3>*> outputs = {
@@ -156,7 +158,7 @@ TEST_F(IonDragTest, WritesOnlyTheRequestedBox) {
   Run(state_->itp);
 
   for (tiegcm::Field<3>* field : outputs) {
-    // 经度与纬度的 ±2 晕区：lamdas 只循环 lon0:lon1、lat0:lat1。
+    // +-2 longitude and latitude halos: lamdas loops only over lon0:lon1, lat0:lat1.
     for (int k = 1; k <= nlev; ++k) {
       for (int i : {kLon0 - 2, kLon0 - 1, kLon1 + 1, kLon1 + 2}) {
         for (int j = kLat0 - 2; j <= kLat1 + 2; ++j) {
@@ -174,7 +176,7 @@ TEST_F(IonDragTest, WritesOnlyTheRequestedBox) {
     const bool conductivities = field == &state_->ped || field == &state_->hall;
     for (int j = kLat0; j <= kLat1; ++j) {
       for (int i = kLon0; i <= kLon1; ++i) {
-        // 电导率在半层上定义：Fortran 的 sigma_ped 只算到 lev1-1。
+        // Conductivities are defined on half-levels: Fortran's sigma_ped is computed only up to lev1-1.
         if (conductivities) {
           EXPECT_DOUBLE_EQ((*field)(nlev, i, j), kSentinel)
               << "顶层电导率不该写 @i=" << i << " j=" << j;
@@ -194,13 +196,13 @@ TEST_F(IonDragTest, WritesOnlyTheRequestedBox) {
   }
 }
 
-// 全层量由半层电导率插值而来（lamdas.F:320-337），四个旋转后的系数也都由
-// lamda1/lamda2 组合而来。这里完全按 State 里已经写回的 ped/hall 与磁场重新
-// 算一遍，所以接错 k、接错 i、或旋转因子用错列都会直接露出来。
+// Full-level quantities are interpolated from half-level conductivities (lamdas.F:320-337),
+// and the four rotated coefficients are combined from lamda1/lamda2. Here we recompute them
+// directly from State's written ped/hall and the magnetic field, exposing any k/i or rotation-factor mismatch.
 TEST_F(IonDragTest, FullLevelsComeFromTheHalfLevelConductivities) {
   const int nlev = grid_.Nlevp1();
   Run(state_->itp);
-  // 顶层电导率没写，插值关系只在 k=2..nlev-1 的半层对可核。
+  // Top-level conductivity is not written, so the interpolation check covers half-level pairs k=2..nlev-1.
   for (int j = kLat0; j <= kLat1; ++j) {
     for (int i = kLon0; i <= kLon1; ++i) {
       double rot_xx = 0.0, rot_yy = 0.0, rot_xy = 0.0, sin_dip = 0.0;
@@ -235,7 +237,7 @@ TEST_F(IonDragTest, FullLevelsComeFromTheHalfLevelConductivities) {
   }
 }
 
-// 输入取 time_level，Fortran 传的是 itp：改 itc 不该动结果，改读 itc 就该动。
+// Inputs are read from time_level (Fortran passes itp): modifying itc must not affect results, and reading itc must change them.
 TEST_F(IonDragTest, ReadsTheGivenTimeLevel) {
   const int itp = state_->itp;
   const int itc = state_->itc;
@@ -249,7 +251,7 @@ TEST_F(IonDragTest, ReadsTheGivenTimeLevel) {
     }
   }
 
-  // itc 的电离成分翻三倍，itp 不动。
+  // Triple ionized species in itc while leaving itp untouched.
   for (int j = kLat0; j <= kLat1; ++j) {
     for (int i = kLon0; i <= kLon1; ++i) {
       for (int k = 1; k <= grid_.Nlevp1(); ++k) {
@@ -282,9 +284,9 @@ TEST_F(IonDragTest, ReadsTheGivenTimeLevel) {
   EXPECT_TRUE(changed) << "换到 itc 结果一点没变，说明时间层级没读对";
 }
 
-// 次要离子确实进了输入（lamdas.F:262-268 的 ne=op+o2p+nplus+n2p+nop，加上
-// sigma_ped 里它们自己的那一项）。elden 接上之前 State 里它们是 0，这条把
-// 「0 是没接线，不是不需要」钉住，所以三种离子各单独加一遍。
+// Minor ions actually enter the inputs (ne=op+o2p+nplus+n2p+nop in lamdas.F:262-268,
+// plus their own terms in sigma_ped). Before elden is wired up they are 0 in State; this
+// pins down that 0 meant unwired rather than unneeded by adding each of the three ions separately.
 TEST_F(IonDragTest, MinorIonDensitiesEnterTheDrag) {
   const int nlev = grid_.Nlevp1();
   auto ped_sum = [this, nlev] {
@@ -329,10 +331,10 @@ TEST_F(IonDragTest, MinorIonDensitiesEnterTheDrag) {
   }
 }
 
-// colfac 现在是 ConductivityInput 里唯一由调用方给的标量。Fortran 从
-// input_module 取它（lamdas.F:21），而 conductivity.h 里那份 1.5 只是默认值，
-// 所以这一条钉住「传进去的数确实进了结果」：否则参数会被静默忽略，而
-// oplus（oplus.F:371 用同一个键）接上之后两条路径会各用各的值。
+// colfac is currently the only caller-supplied scalar in ConductivityInput. Fortran
+// reads it from input_module (lamdas.F:21), whereas 1.5 in conductivity.h is only a
+// default; this test pins down that the passed value actually reaches the result rather
+// than being silently ignored (which would desync from oplus at oplus.F:371).
 TEST_F(IonDragTest, CollisionFactorReachesTheDrag) {
   auto sums = [this] {
     double drag = 0.0;
@@ -355,25 +357,28 @@ TEST_F(IonDragTest, CollisionFactorReachesTheDrag) {
   Run(state_->itp, 4.5);
   const auto tripled = sums();
 
-  // vni（O+ 与中性成分的碰撞频率）随 colfac 单调增，拖曳 ∝ vni 因此上升。
-  // 电导率那一侧不声明方向：lamdas.F 的 sigma_ped 有 ν/(ν²+Ω²) 的形状，对 ν
-  // 并不单调，符号随 regime 变（本合成大气上实测是升的）。这里只要它「动了」，
-  // 不动就说明参数被调用方忽略、内核继续用 conductivity.h 的默认值。
+  // vni (O+-neutral collision frequency) increases monotonically with colfac, and drag
+  // is proportional to vni so it rises. No sign is asserted for conductivity: sigma_ped
+  // in lamdas.F has the form nu/(nu^2+Omega^2), which is non-monotonic in nu and flips
+  // sign by regime (on this synthetic atmosphere it increases). We only require it to
+  // move; staying unchanged would mean the caller argument was ignored in favor of the default.
   EXPECT_GT(tripled.first, base.first) << "colfac 没进 O+ 的碰撞频率";
   EXPECT_GT(std::abs(tripled.second - base.second), 0.01 * base.second)
       << "colfac 没进电导率";
 }
 
-// oplus 有三处除 bz 的裸分母（oplus.F:477 除 djbz=dj*bz、478-479 再除一次 bz、
-// 586 除 ubca=bz^2*...），Fortran 全程没有保护，它的安全性完全取决于「网格点
-// 没有正好落在磁赤道上」。bz 是单位磁向量的垂直分量，即 |sin(磁倾角)|，所以
-// 这一条给 oplus 的移植立一个可以依赖的前提：2.5° 网格上 min|bz| 明显大于 0。
+// oplus has three unguarded divisions by bz (oplus.F:477 divides by djbz=dj*bz,
+// 478-479 divides by bz again, and 586 divides by ubca=bz^2*...). Fortran has no
+// guard at all; its safety relies entirely on grid points never landing exactly on
+// the magnetic equator. bz is the vertical component of the unit magnetic vector,
+// i.e. |sin(dip)|, so this test establishes a prerequisite for porting oplus:
+// min|bz| on the 2.5-deg grid stays well above 0.
 //
-// 实测（2026-10-15，IGRF-14、2002 年第 81 天）：min|bz| = 8.7156e-2，落在派生量
-// 的下标 (i=39, j=31)，也就是模型经度 41（glon=-80 度）与纬度 -13.75 度——南美
-// 上空的磁赤道附近，最小磁倾角约 5 度。界取 5e-2（实测的 0.57 倍）：足够抓住
-// 磁量映射或世代出错导致的「网格点压到磁赤道上」，又不至于被一次正常的
-// IGRF 世代更新误伤。
+// Measured (2026-10-15, IGRF-14, 2002 day 81): min|bz| = 8.7156e-2 at derived
+// index (i=39, j=31), i.e., model lon 41 (glon=-80 deg) and lat -13.75 deg — near
+// the magnetic equator over South America (min dip ~5 deg). Threshold 5e-2 (~0.57x
+// measured) catches mapping/epoch bugs that push a grid point onto the magnetic
+// equator without being tripped by a normal IGRF epoch update.
 TEST(MagFieldDerivedOnModelGrid, VerticalComponentStaysAwayFromZero) {
   auto grid = LoadOneDayGrid();
   if (!grid) {

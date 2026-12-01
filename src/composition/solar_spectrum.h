@@ -5,8 +5,8 @@
 
 namespace tiegcm {
 
-// EUVAC 37 个波段。下标 0 对应 qrj.F 的波段 1。前 15 个是
-// Schumann-Runge，其余是极紫外。
+// 37 EUVAC bands. Index 0 corresponds to qrj.F band 1. The first 15 are
+// Schumann-Runge; the rest are EUV.
 struct SolarSpectrum {
   static constexpr int kBins = 37;
   static constexpr int kSrcBins = 15;
@@ -20,12 +20,14 @@ struct SolarSpectrum {
   std::array<double, kBins> sig_n4s{};
 };
 
-// ssflux 与 init_sflux。没有 SEE 文件时用 F10.7 缩放，再乘日地距离因子。
+// ssflux and init_sflux. Without a SEE file, scale by F10.7 and multiply by the
+// Sun-Earth distance factor.
 [[nodiscard]] SolarSpectrum MakeSolarSpectrum(double f107, double f107a,
                                               double sfeps);
 
-// init_sflux 的 SEE 分支（qrj.F:475）：soldata 直接进 fsrc/feuv，不乘 sfeps。
-// 截面与波长倒数和 EUVAC 路径是同一套表，由内部共用函数填写。
+// SEE branch of init_sflux (qrj.F:475): soldata feeds directly into fsrc/feuv
+// without multiplying by sfeps. Cross sections and inverse wavelengths share
+// the same tables as the EUVAC path via an internal helper.
 [[nodiscard]] SolarSpectrum MakeSolarSpectrum(
     const std::array<double, SolarSpectrum::kBins>& soldata);
 

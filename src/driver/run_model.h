@@ -15,12 +15,17 @@ struct RunSummary {
   std::size_t frames = 0;
 };
 
-// 按输入装配一次完整运行：分解、读源场、建磁场、建全部暂存、跑 RunTimeLoop。
-// MPI 必须已经初始化。分解用模型通信器：纯 TIEGCM 作业就是启动时的
-// 世界通信器；和 REMIX 同作业时是按应用号切开的那一份。单进程可省略 mpi。
-// dynamo 仍会在第一步被 AdvanceDynamics 拒绝。calc_helium 为真时读 he_coefs
-// 并做谱拉普拉斯；系数网格与模式网格不一致时拒绝。aurora 为真时用本步日下点
-// 算极光电离。错误原样返回，不静默降级。
+// Set up and execute a full run from input: domain decomposition, reading source
+// fields, building the magnetic field, allocating all workspaces, and running
+// RunTimeLoop. MPI must already be initialized. Decomposition uses the model
+// communicator: for a standalone TIEGCM job this is MPI_COMM_WORLD at startup;
+// when coupled with REMIX it is the sub-communicator split by application ID.
+// Single-process runs may omit mpi. dynamo will still be rejected by
+// AdvanceDynamics on the first step. When calc_helium is true, reads he_coefs
+// and computes the spectral Laplacian, rejecting if the coefficient grid
+// mismatches the model grid. When aurora is true, computes auroral ionization
+// using the subsolar point of the current step. Errors are returned verbatim
+// without silent fallback.
 [[nodiscard]] std::expected<RunSummary, std::string> RunModel(
     const Input& input);
 

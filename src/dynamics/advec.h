@@ -6,20 +6,20 @@
 
 namespace tiegcm {
 
-// 某一纬圈上的平流，数组按 (k, i) 列主序，i 从 lon0 到 lon1。
-// 平流速度始终是 state 的 UN/VN；被平流的量是 advected。
+// Advection along a latitude circle; arrays are column-major in (k, i) with i from lon0 to lon1.
+// Advecting velocity is always state's UN/VN; the advected scalar is `advected`.
 void HorizontalAdvection(const DerivedConstants& constants, const State& state,
                          const Field<4>& advected, int time_level, int lev0,
                          int lev1, int lon0, int lon1, int lon_max, int lat,
                          double* hadvec);
 
-// 被平流的量是 TN。
+// Advected quantity is TN.
 void HorizontalAdvection(const DerivedConstants& constants, const State& state,
                          int time_level, int lev0, int lev1, int lon0, int lon1,
                          int lon_max, int lat, double* hadvec);
 
-// advecv.F:134 读的是 fields_module 的 w(...,itc)，被平流的 TN 却是 itp
-// （dt.F:111 传 tn(:,:,lat)）——两个时间层不同，不能共用一个参数。
+// advecv.F:134 reads fields_module's w(...,itc), whereas the advected TN is itp
+// (dt.F:111 passes tn(:,:,lat)) — the two time levels differ and cannot share a parameter.
 void VerticalAdvection(const DerivedConstants& constants, const State& state,
                        int advected_level, int omega_level, int lev0, int lev1,
                        int lon0, int lon1, int lon_max, int lat,

@@ -1,6 +1,6 @@
-// 分解 + 读源场 + 晕区填充的对照测试。
-// 依赖 config.json 引用的源历史（读入并逐点比对，再填晕区后复比）。
-// 每个 MPI 秩都跑完整测试列表：集合通信必须在所有秩上发生。缺数据时全部跳过。
+// Decomposition + source field read + halo fill comparison tests.
+// Depends on the source history referenced by config.json (read in and compare point-by-point, then re-compare after filling halos).
+// Every MPI rank runs the full test list: collective operations must occur on all ranks. Skips all tests if data is missing.
 #include <gtest/gtest.h>
 #include <mpi.h>
 #include <netcdf.h>
@@ -33,7 +33,7 @@ using tiegcm::testing::NetcdfFile;
 
 constexpr const char* kCompared[] = {"TN", "UN", "VN", "O2", "O1", "OP"};
 
-// 所有秩一致地断言：任一秩 local_ok=false 则全体失败。
+// Assert across all ranks consistently: if any rank has local_ok=false, all ranks fail.
 void AllRanksExpect(bool local_ok, const std::string& message, int line) {
   int failed = local_ok ? 0 : 1;
   int any_failed = 0;
@@ -51,7 +51,7 @@ tiegcm::Field<4>* FindField(tiegcm::State* state, const std::string& name) {
   return nullptr;
 }
 
-// 读取 name 在本秩内部格点上的对照切片（时间帧 itime）。
+// Read reference slice for 'name' on this rank's interior grid points (time frame itime).
 std::vector<double> ReadReferenceSlice(const NetcdfFile& file, const char* name,
                                        size_t itime, const tiegcm::Grid& grid,
                                        const tiegcm::Domain& domain) {
@@ -90,7 +90,7 @@ bool HaloIsZero(const tiegcm::Field<4>& field, const tiegcm::Domain& domain,
   return true;
 }
 
-// 读入源场、打开对照历史，供各测试共享。
+// Read source fields and open reference history, shared across tests.
 class SourceReadTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -135,8 +135,8 @@ class SourceReadTest : public ::testing::Test {
     ASSERT_TRUE(source_->Ok()) << source_->Error();
   }
 
-  // 六个下边界面的形状与本子域一致，顺序固定为
-  // TLBC/ULBC/VLBC/TLBC_NM/ULBC_NM/VLBC_NM。
+  // The six lower boundary surfaces match the subdomain shape, in fixed order:
+  // TLBC/ULBC/VLBC/TLBC_NM/ULBC_NM/VLBC_NM.
   std::array<tiegcm::Surface, 6> MakeSurfaces() const {
     const int lon0 = domain_->Lon0();
     const int lon1 = domain_->Lon1();
@@ -173,7 +173,7 @@ class SourceReadTest : public ::testing::Test {
   std::unique_ptr<NetcdfFile> source_;
 };
 
-// 内部格点应与源历史逐点相同；晕区在读入后应为 0。
+// Interior grid points must match the source history point-by-point; halos must be 0 after reading.
 TEST_F(SourceReadTest, ReadRecoversSourceFieldsExactly) {
   for (const char* name : kCompared) {
     const tiegcm::Field<4>* field = FindField(state_.get(), name);
@@ -208,7 +208,7 @@ TEST_F(SourceReadTest, ReadRecoversSourceFieldsExactly) {
   }
 }
 
-// 各秩拥有的经纬点数之和应覆盖全场。
+// The sum of lon-lat points owned by all ranks must cover the entire globe.
 TEST_F(SourceReadTest, DomainsTileTheWholeGlobe) {
   const int owned =
       (domain_->ReadLon1(input_.grid.Nlonp4()) - domain_->ReadLon0() + 1) *
@@ -219,7 +219,7 @@ TEST_F(SourceReadTest, DomainsTileTheWholeGlobe) {
       << "各进程覆盖的经纬点数之和不是全场";
 }
 
-// FillHalos 之后内部格点仍与源场一致（晕区不破坏已读数据）。
+// After FillHalos, interior grid points still match the source field (halos do not corrupt read data).
 TEST_F(SourceReadTest, FillHalosPreservesInterior) {
   auto halo = tiegcm::FillHalos(input_.grid, *domain_, ntask_lon_, ntask_lat_,
                                 state_.get());
@@ -258,7 +258,7 @@ TEST_F(SourceReadTest, FillHalosPreservesInterior) {
   }
 }
 
-// 单进程经度周期点：首两列 = 尾部周期列（跨极/经度回绕）。
+// Single-process longitude periodic points: first two columns = trailing periodic columns (cross-pole/longitude wraparound).
 TEST_F(SourceReadTest, LongitudePeriodicColumnsMatch) {
   auto halo = tiegcm::FillHalos(input_.grid, *domain_, ntask_lon_, ntask_lat_,
                                 state_.get());
@@ -285,27 +285,28 @@ TEST_F(SourceReadTest, LongitudePeriodicColumnsMatch) {
   }
   AllRanksExpect(local_ok, "单进程经度周期点不一致", __LINE__);
 
-  // 对面经度公式在 nlonp4=148 上的已知值。
+  // Known value of the opposite-longitude formula at nlonp4=148.
   if (input_.grid.Nlonp4() == 148) {
     EXPECT_EQ(tiegcm::OppositeLongitude(1, 148), 73);
   }
 }
 
-// 开关关掉时 Fortran 的读取器**不读文件**：rdf4d 把 POTEN（dynamo<=0）以及 HE
-// 与 HE_NM（calc_helium<=0）整块清零后返回（nchist.F:1053-1070）；readsource
-// 接着看到氦还是 field_initval（0，fields.F:24），就把 he 与 he_nm 钳成
-// pshelb=0.1154e-5（lbc.F:36）——全数组操作，两个时间层与晕区都算
-// （rdsource.F:178-183）。少这一步，降级位形的顶层就多出氦：cpktkm 里氦的系数
-// 最大（cp 的 5/4、kt 的 299），350 km 以上把 cp/kt 抬高 1.4 倍，而 km 的四个
-// 系数 4.03/3.9/3.84/3.42 几乎相等、且 po2+po1+phe+pn2≡1，所以 km 一位都不动
-// ——这个偏差在单步对拍里藏了一整个 WP，是 CP/KT/KM 探针把它暴露出来的。
+// When switches are disabled, Fortran's reader **does not read the file**: rdf4d zeros out
+// POTEN (dynamo<=0) as well as HE and HE_NM (calc_helium<=0) before returning (nchist.F:1053-1070);
+// readsource then sees helium still at field_initval (0, fields.F:24), so it clamps he and he_nm to
+// pshelb=0.1154e-5 (lbc.F:36) — a whole-array operation covering both time levels and halos
+// (rdsource.F:178-183). Without this step, the top levels in degraded configurations get extra helium:
+// helium has the largest coefficients in cpktkm (5/4 for cp, 299 for kt), boosting cp/kt by 1.4x above
+// 350 km, while the four km coefficients (4.03/3.9/3.84/3.42) are nearly equal and po2+po1+phe+pn2≡1,
+// so km does not change by a single bit — this discrepancy hid across an entire WP in single-step
+// comparisons until the CP/KT/KM probe exposed it.
 TEST_F(SourceReadTest, DisabledSwitchesSuppressTheirSourceVariables) {
   constexpr double kPshelb = 0.1154e-5;
   const int nlev = input_.grid.Nlevp1();
   const int read_lon0 = domain_->ReadLon0();
   const int read_lon1 = domain_->ReadLon1(input_.grid.Nlonp4());
 
-  // 前提：源场本身带非常数的氦与非零电位，否则下面的断言是空的。
+  // Precondition: the source field itself has non-constant helium and nonzero potential; otherwise the assertions below are vacuous.
   bool helium_varies = false;
   bool poten_nonzero = false;
   for (int k = 1; k <= nlev; ++k) {
@@ -355,24 +356,25 @@ TEST_F(SourceReadTest, DisabledSwitchesSuppressTheirSourceVariables) {
                  __LINE__);
 }
 
-// 经度列映射本身。下面那条逐点对拍抓不到它：这份源历史的六个面全是常数
-// （TLBC/TLBC_NM 恒 181 K、ULBC/VLBC 全 0，实测 min=max），把偏移 3 改成 2 或 4
-// 之后逐点对拍一位不差。所以这里用字面量的表把映射钉死——期望值不是用同一个
-// 公式算出来的，改了源码里的常数就会露出来。
+// Longitude column mapping itself. The point-by-point check below cannot catch it: all six surfaces
+// in this source history are constant (TLBC/TLBC_NM constant 181 K, ULBC/VLBC all 0, measured min=max),
+// so changing offset 3 to 2 or 4 leaves point-by-point comparison unchanged. Therefore, pin the mapping
+// here with a literal table — expected values are not computed with the same formula, so changing the
+// constant in source code will be exposed.
 TEST(SourceBoundaryColumn, FileSliceStartsAtModelColumnThree) {
-  constexpr int nlon = 144;  // 2.5° 全球经度数，与 runs/oneday 的源历史一致
-  // 文件里 nlon 列对应模型列 3..nlon+2（周期点不在文件里）。
+  constexpr int nlon = 144;  // 2.5 deg global longitude count, matching runs/oneday source history
+  // The nlon columns in the file correspond to model columns 3..nlon+2 (periodic points are not in the file).
   EXPECT_EQ(tiegcm::SourceBoundaryColumn(3, nlon), 0);
   EXPECT_EQ(tiegcm::SourceBoundaryColumn(4, nlon), 1);
   EXPECT_EQ(tiegcm::SourceBoundaryColumn(145, nlon), 142);
   EXPECT_EQ(tiegcm::SourceBoundaryColumn(146, nlon), 143);
-  // 周期复制列绕回同一圈：1、2 是 nlon+1、nlon+2 的复制，nlon+3、nlon+4 是
-  // 3、4 的复制——这就是 mp_periodic_f2d 换进来的那几列。
+  // Periodic ghost columns wrap around the same circle: 1, 2 copy nlon+1, nlon+2; nlon+3, nlon+4 copy
+  // 3, 4 — these are the columns swapped in by mp_periodic_f2d.
   EXPECT_EQ(tiegcm::SourceBoundaryColumn(1, nlon), 142);
   EXPECT_EQ(tiegcm::SourceBoundaryColumn(2, nlon), 143);
   EXPECT_EQ(tiegcm::SourceBoundaryColumn(147, nlon), 0);
   EXPECT_EQ(tiegcm::SourceBoundaryColumn(148, nlon), 1);
-  // 逐列单调，且周期列与它复制的原列同值。
+  // Monotonic column-by-column, and periodic columns match the original columns they copy.
   for (int i = 3; i <= nlon + 2; ++i) {
     EXPECT_EQ(tiegcm::SourceBoundaryColumn(i, nlon), i - 3) << "i=" << i;
     EXPECT_EQ(tiegcm::SourceBoundaryColumn(i - nlon, nlon),
@@ -384,26 +386,26 @@ TEST(SourceBoundaryColumn, FileSliceStartsAtModelColumnThree) {
   }
 }
 
-// 六个下边界面（TLBC/ULBC/VLBC 与三个 *_NM）。Fortran 分两步：nc_rdhist 里的
-// rdlbc 读子域（nchist.F:816-828），rdsource 再 mp_periodic_f2d 补两端任务的
-// 周期列（rdsource.F:120-140）。我们让每个任务读满整圈经度、按
-// gindex=(i-3) mod nlon 取列，两步并成一步，也不需要 MPI。
+// Six lower boundary surfaces (TLBC/ULBC/VLBC and the three *_NM). Fortran does this in two steps:
+// rdlbc inside nc_rdhist reads the subdomain (nchist.F:816-828), and rdsource calls mp_periodic_f2d
+// to fill the periodic columns on end tasks (rdsource.F:120-140). We have each task read the full
+// longitude circle and index by gindex=(i-3) mod nlon, merging two steps into one without MPI.
 //
-// 这一档是 2026-10-15 补的：在此之前 C++ 侧从来没读过这六个面，tlbc 一直是 0，
-// 而 chapman 的 ti(1,:)=tlbc 进去之后 rtrp=sqrt(rp·γ/ti)=inf，再乘上大天顶角
-// 渐近式给出的 0 就变成 NaN——sco2/sco1/scn2 的最低层在周期列上全 NaN，一路带到
-// qrj 的 qo2p/qn2p/qnp/qnop 与 elden 的 ne/nplus/n2p/nop。它藏了三个 WP，是
-// elden 接线时把进程直接 abort 才暴露的（std::polar 的 rho>=0 断言）。
+// This case was added on 2026-10-15: previously C++ had never read these six surfaces, leaving tlbc=0,
+// so chapman's ti(1,:)=tlbc gave rtrp=sqrt(rp*gamma/ti)=inf, which multiplied by 0 from the large zenith
+// angle asymptotics produced NaN — the bottom layer of sco2/sco1/scn2 became all NaN on periodic columns,
+// propagating into qrj's qo2p/qn2p/qnp/qnop and elden's ne/nplus/n2p/nop. It hid for three WPs and was
+// only exposed when wiring elden directly aborted the process (std::polar rho>=0 assertion).
 //
-// 这条用例管的是「读没读、名字对不对得上」，不管经度怎么映射（那由上面那条
-// 表测试钉）：数据本身在经度上是平的。
+// This test verifies "whether they are read and whether the names match", not longitude mapping (pinned
+// by the table test above): the data itself is flat in longitude.
 TEST_F(SourceReadTest, LowerBoundariesComeFromTheSourceFile) {
   const char* names[6] = {"TLBC",    "ULBC",    "VLBC",
                           "TLBC_NM", "ULBC_NM", "VLBC_NM"};
   const int lat0 = domain_->Lat0();
   const int lat1 = domain_->Lat1();
   const int nlon = input_.grid.Nlon();
-  const std::size_t frame = 0;  // 源历史只有起始这一帧
+  const std::size_t frame = 0;  // source history only has this initial frame
 
   for (int n = 0; n < 6; ++n) {
     const std::vector<size_t> start = {frame, static_cast<size_t>(lat0 - 1), 0};
@@ -415,10 +417,10 @@ TEST_F(SourceReadTest, LowerBoundariesComeFromTheSourceFile) {
     const std::vector<double>& ref = *values;
     const tiegcm::Surface& face = (*surfaces_)[static_cast<std::size_t>(n)];
 
-    // 整圈经度都读，所以周期列也要判：模型列 i 对应文件里的 (i-3) mod nlon，
-    // i=1、2 回绕到 nlon+1、nlon+2，i=nlonp3、nlonp4 回绕到 3、4。这一条在
-    // 多进程时尤其重要——两端任务拥有的周期列，其数据来自另一个任务的经度段，
-    // 而这里每个任务都读满整圈，所以对拍与任务怎么切无关。
+    // The full longitude circle is read, so periodic columns are checked too: model column i corresponds to
+    // (i-3) mod nlon in the file; i=1,2 wrap to nlon+1,nlon+2, and i=nlonp3,nlonp4 wrap to 3,4. This is
+    // especially important with multiple processes — periodic columns owned by end tasks come from another
+    // task's longitude slice, whereas here every task reads the full circle so comparison is independent of task split.
     bool local_ok = true;
     for (int j = lat0; j <= lat1 && local_ok; ++j) {
       for (int i = domain_->Lon0(); i <= domain_->Lon1() && local_ok; ++i) {
@@ -438,9 +440,9 @@ TEST_F(SourceReadTest, LowerBoundariesComeFromTheSourceFile) {
                    __LINE__);
   }
 
-  // 非空判定：noE 的源历史里 TLBC 恒为 181 K、TLBC_NM 也是 181 K，ULBC/VLBC
-  // 才是 0。所以「TLBC 整块非零」既证明这次读取真的发生了，也把 TLBC 与
-  // ULBC/VLBC 的名字对调钉住（对调之后 TLBC 就全是 0 了）。
+  // Non-empty check: in the noE source history, TLBC is constant 181 K and TLBC_NM is also 181 K, while
+  // ULBC/VLBC are 0. Thus "TLBC non-zero everywhere" proves the read actually occurred and pins down any
+  // name swap between TLBC and ULBC/VLBC (swapping them would make TLBC all 0).
   const tiegcm::Surface& tlbc = (*surfaces_)[SourceReadTest::kTlbc];
   const tiegcm::Surface& tlbc_nm = (*surfaces_)[SourceReadTest::kTlbcNm];
   bool tlbc_nonzero = true;
@@ -450,8 +452,8 @@ TEST_F(SourceReadTest, LowerBoundariesComeFromTheSourceFile) {
     for (int i = domain_->Lon0(); i <= domain_->Lon1(); ++i) {
       if (tlbc(i, j) == 0.0) tlbc_nonzero = false;
       if (tlbc_nm(i, j) == 0.0) tlbc_nm_nonzero = false;
-      // 起始帧上 Fortran 的 tlbc 与 tlbc_nm 都是
-      // 181（源文件里就是同一个常数），这一步之后两者才由 dt.F:411 分开。
+      // At the initial frame, Fortran's tlbc and tlbc_nm are both 181 (same constant in the source file);
+      // they diverge after this step via dt.F:411.
       if (tlbc(i, j) != tlbc_nm(i, j)) tlbc_matches_nm = false;
     }
   }
@@ -463,7 +465,7 @@ TEST_F(SourceReadTest, LowerBoundariesComeFromTheSourceFile) {
                  __LINE__);
 }
 
-// 把文件里若干整型/浮点变量的值整体写成 0（保留变量本身）。返回失败原因。
+// Overwrite several integer/float variables in the file with 0 (keeping the variables themselves). Returns failure reason.
 bool ZeroVariables(const std::filesystem::path& path,
                    const std::vector<std::string>& names, std::string* error) {
   int ncid = -1;
@@ -502,9 +504,10 @@ bool ZeroVariables(const std::filesystem::path& path,
   return true;
 }
 
-// 三条「整块为 0 才顶替」的兜底（rdsource.F:156-183）。本算例的源历史三处都
-// 非零，所以正常读取走不到它们——用一份 HE/AR/N2D_NM 被清零的副本把分支逼出来。
-// calc_helium 特意置真，否则氦会被开关那一步直接填掉，测不到「文件里没有」这条。
+// Three "substitute only when whole array is 0" fallbacks (rdsource.F:156-183). All three are non-zero
+// in this case's source history, so normal reads never hit them — force these branches using a copy
+// where HE/AR/N2D_NM are zeroed. calc_helium is intentionally set true; otherwise the switch step
+// fills helium directly and the "missing from file" path wouldn't be tested.
 TEST_F(SourceReadTest, ZeroedOptionalSourceFieldsFallBackToFortranDefaults) {
   constexpr double kPshelb = 0.1154e-5;
   const auto path = tiegcm::testing::ScratchDir() /

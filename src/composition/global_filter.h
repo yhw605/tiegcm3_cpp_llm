@@ -8,15 +8,17 @@
 
 namespace tiegcm {
 
-// filter_w（swdot.F:109-133）与 filter_uv（duv.F:908）中间那段通信的实现：
-// GatherLons3d 把整圈经度收到本纬度行最左的任务，只有 rank_lon == 0 调
-// RingFilterAllLatitudes，再 ScatterLons3d 散回。
+// Communication wrapper for filter_w (swdot.F:109-133) and filter_uv (duv.F:908):
+// GatherLons3d collects full longitude circles to the leftmost task in each latitude
+// row, only rank_lon == 0 calls RingFilterAllLatitudes, and ScatterLons3d scatters back.
 //
-// 放在 composition 是因为它同时要 parallel 的通信原语和 dynamics 的环滤波，而
-// dynamics 不许碰 MPI、parallel 又看不见 dynamics。回调从场自身的 Origin/Extent
-// 取层与纬度范围，所以 filter_w（1..nlevp1）与 filter_uv（1..nlev）共用一个。
+// Placed in composition because it needs both parallel's communication primitives and
+// dynamics's ring filter, whereas dynamics cannot touch MPI and parallel cannot see
+// dynamics. The callback reads level and latitude ranges from the field's own
+// Origin/Extent, so filter_w (1..nlevp1) and filter_uv (1..nlev) share one implementation.
 //
-// 返回的 lambda 按引用捕获 constants/grid/domain，调用期间它们必须活着。
+// The returned lambda captures constants/grid/domain by reference, so they must
+// remain alive while it is invoked.
 [[nodiscard]] GlobalRingFilter MakeGlobalRingFilter(
     const DerivedConstants& constants, const Grid& grid, const Domain& domain,
     int ntask_lon);
