@@ -2,15 +2,31 @@
 
 #include <immintrin.h>
 
+#include <cmath>
+
+// libmvec added vectorized acos, atan, and log10 in GLIBC 2.35; exp, log, and
+// cos have been present since GLIBC 2.22. Fall back to scalar <cmath> on
+// older sysroots/hosts so binaries remain linkable and runnable on GLIBC < 2.35.
+#ifndef TIEGCM_HAVE_LIBMVEC_2_35
+#if defined(__GLIBC__) && \
+    (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 35))
+#define TIEGCM_HAVE_LIBMVEC_2_35 1
+#else
+#define TIEGCM_HAVE_LIBMVEC_2_35 0
+#endif
+#endif
+
 extern "C" __m256d _ZGVdN4v_exp(__m256d);
 extern "C" __m256d _ZGVdN4v_log(__m256d);
-extern "C" __m256d _ZGVdN4v_log10(__m256d);
-extern "C" __m256d _ZGVdN4v_acos(__m256d);
-extern "C" __m256d _ZGVdN4v_atan(__m256d);
 extern "C" __m256d _ZGVdN4v_cos(__m256d);
 extern "C" __m512d _ZGVeN8v_exp(__m512d);
 extern "C" __m512d _ZGVeN8v_log(__m512d);
+#if TIEGCM_HAVE_LIBMVEC_2_35
+extern "C" __m256d _ZGVdN4v_log10(__m256d);
+extern "C" __m256d _ZGVdN4v_acos(__m256d);
+extern "C" __m256d _ZGVdN4v_atan(__m256d);
 extern "C" __m512d _ZGVeN8v_log10(__m512d);
+#endif
 
 namespace tiegcm {
 
@@ -38,7 +54,13 @@ void Log4(const double x[4], double y[4]) {
 }
 
 void Log10_4(const double x[4], double y[4]) {
+#if TIEGCM_HAVE_LIBMVEC_2_35
   _mm256_storeu_pd(y, _ZGVdN4v_log10(_mm256_loadu_pd(x)));
+#else
+  for (int i = 0; i < 4; ++i) {
+    y[i] = std::log10(x[i]);
+  }
+#endif
 }
 
 void PowC4(const double x[4], double c, double y[4]) {
@@ -57,11 +79,23 @@ void PowC4Triple(const double x[4], double c0, double c1, double c2,
 #endif
 
 void Acos4(const double x[4], double y[4]) {
+#if TIEGCM_HAVE_LIBMVEC_2_35
   _mm256_storeu_pd(y, _ZGVdN4v_acos(_mm256_loadu_pd(x)));
+#else
+  for (int i = 0; i < 4; ++i) {
+    y[i] = std::acos(x[i]);
+  }
+#endif
 }
 
 void Atan4(const double x[4], double y[4]) {
+#if TIEGCM_HAVE_LIBMVEC_2_35
   _mm256_storeu_pd(y, _ZGVdN4v_atan(_mm256_loadu_pd(x)));
+#else
+  for (int i = 0; i < 4; ++i) {
+    y[i] = std::atan(x[i]);
+  }
+#endif
 }
 
 void Cos4(const double x[4], double y[4]) {
@@ -93,7 +127,13 @@ void Log8(const double x[8], double y[8]) {
 }
 
 void Log10_8(const double x[8], double y[8]) {
+#if TIEGCM_HAVE_LIBMVEC_2_35
   _mm512_storeu_pd(y, _ZGVeN8v_log10(_mm512_loadu_pd(x)));
+#else
+  for (int i = 0; i < 8; ++i) {
+    y[i] = std::log10(x[i]);
+  }
+#endif
 }
 
 void PowC8(const double x[8], double c, double y[8]) {
