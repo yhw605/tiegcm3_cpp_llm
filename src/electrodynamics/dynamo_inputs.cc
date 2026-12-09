@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "dynamo_pthreed.h"
-#include "esmf_regrid.h"
 #include "local_comm.h"
 #include "phase_timing.h"
 #include "regrid.h"
@@ -329,7 +328,7 @@ std::expected<void, std::string> PrepareSharedImplInto(
     }
     auto to_mag_2d = [&](const std::vector<double>& flat) {
       std::vector<double> dst(static_cast<std::size_t>(n_dst));
-      EsmfGeoToMag2d(*routes.routes, flat, dst);
+      GeoToMag2d(*routes.routes, flat, dst);
       return dst;
     };
     mag2d_cache.sini = to_mag_2d(sini);
@@ -404,7 +403,7 @@ std::expected<void, std::string> PrepareDynamoInputsSharedInto(
   if (routes.routes == nullptr || fields == nullptr) {
     return std::unexpected("PrepareDynamoInputsShared: 没有路由");
   }
-  const RegridMap* own = EsmfOwnGeoToMag(*routes.routes);
+  const RegridMap* own = OwnGeoToMag(*routes.routes);
   if (own == nullptr) {
     return std::unexpected("PrepareDynamoInputsShared: 没有自有地图");
   }
@@ -611,12 +610,12 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
   g_prep_probe.Mark(1);
   auto to_mag_3d = [&](const std::vector<double>& src) {
     std::vector<double> dst(static_cast<std::size_t>(n_dst) * nmlev);
-    EsmfGeoToMag(*routes.routes, nmlev, src, dst);
+    GeoToMag(*routes.routes, nmlev, src, dst);
     return dst;
   };
   auto to_mag_2d = [&](const std::vector<double>& src) {
     std::vector<double> dst(n_dst);
-    EsmfGeoToMag2d(*routes.routes, src, dst);
+    GeoToMag2d(*routes.routes, src, dst);
     return dst;
   };
 
@@ -629,469 +628,6 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
   // doc 20 §6.61), whereas a window at np16 has only 8 rows.
   const std::vector<const std::vector<double>*> sources = {
       &ped, &hall, &adotv1, &adotv2, &je1, &je2, &z};
-  // One-shot comparison (TIEGCM_REGRID_CHECK=1): run the same fields through both
-  // ESMF full-field route and our bilinear map and report max relative difference,
-  // to verify whether per-destination-row regridding stays within tolerance.
-  if (const char* chk = std::getenv("TIEGCM_REGRID_CHECK");
-      chk && chk[0] == '1') {
-    std::vector<double> slon(static_cast<std::size_t>(nlon) * nlat);
-    std::vector<double> slat(slon.size());
-    for (int j = 0; j < nlat; ++j) {
-      for (int i = 0; i < nlon; ++i) {
-        slon[static_cast<std::size_t>(j) * nlon + i] = routes.geo_lon_deg[i];
-        slat[static_cast<std::size_t>(j) * nlon + i] = routes.geo_lat_deg[j];
-      }
-    }
-    // Reference must be ESMF's apply, whereas own map is now default -- disable it here.
-    const bool own_saved = EsmfSetUseOwn(*routes.routes, false);
-    RegridMap own = BuildBilinearMap(nlon, nlat, slon, slat, routes.mag_lon_deg,
-                                     routes.mag_lat_deg);
-    // When TIEGCM_REGRID_EXTRACT=1, extract ESMF's 4 weights from the route into this map --
-    // that is the map actually used on the `TIEGCM_OWN_REGRID` production path (doc 20 §6.96).
-    if (const char* x = std::getenv("TIEGCM_REGRID_EXTRACT");
-        x != nullptr && x[0] == '1') {
-      std::fprintf(stderr, "[regridcheck] 反解出四权重的目的点 %d 个\n",
-                   EsmfExtractOwnWeights(*routes.routes, &own));
-    }
-    // Shift scan: for CENTER-staggered fields ESMF performs bilinear interpolation on
-    // **cell centers** (internally inflating coordinates into a corner grid and unfudging),
-    // whereas `regrid.cc` treats given coordinates as **nodes** -- differing by half a cell.
-    // If shifting destination points by +-half step collapses max relative error to roundoff,
-    // that explains 98% of the discrepancy rather than a weight-formula bug (doc 20 §6.68).
-    constexpr double kHalf = 1.25;  // half-step of 2.5 deg geographic grid
-    const double shifts[5][2] = {{0.0, 0.0},
-                                 {kHalf, kHalf},
-                                 {-kHalf, -kHalf},
-                                 {kHalf, -kHalf},
-                                 {-kHalf, kHalf}};
-    for (std::size_t f = 0; f < sources.size(); ++f) {
-      const std::vector<double>& src = *sources[f];
-      if (src.empty()) continue;
-      std::vector<double> a(static_cast<std::size_t>(n_dst) * nmlev, 0.0);
-      std::vector<double> b(a.size());
-      EsmfGeoToMag(*routes.routes, nmlev, src, a);
-      ApplyRegrid(own, nmlev, src, b);
-      double md = 0.0, mr = 0.0, absmax = 0.0;
-      // Also report where max relative error occurs, its geographic latitude, and the
-      // source grid latitude span -- to check if errors cluster outside source coverage
-      // (polar magnetic grid points fall outside the geographic source grid).
-      double worst_lat = 0.0;
-      std::size_t worst_i = 0, worst_j = 0;
-      const std::size_t nlev_s = static_cast<std::size_t>(nmlev);
-      // Classify whether differences occur only on cells ESMF never writes. Destination
-      // fields are zeroed before apply (§6.71), so unwritten ESMF cells are 0.0 here;
-      // separating those from true positioning differences clarifies what a custom engine must match.
-      std::size_t n_esmf_zero = 0, n_both = 0, n_ours_zero = 0;
-      double ours_only_max = 0.0, ours_zero_max = 0.0;
-      double true_mr = 0.0;
-      std::size_t n_in = 0, band_big[4] = {};
-      double md_in = 0.0, mr_in = 0.0;
-      // Break down error statistics by weight source (extracted from ESMF vs analytic):
-      // extracted points should be at roundoff; remaining diffs belong to analytic fallbacks
-      // and polar rings (doc 20 §6.97).
-      std::size_t n_w = 0, n_fb = 0, n_pl = 0;
-      double md_w = 0.0, md_fb = 0.0, md_pl = 0.0;
-      std::size_t true_i = 0, true_j = 0, true_k = 0;
-      for (std::size_t n = 0; n < a.size(); ++n) {
-        const double d = std::fabs(a[n] - b[n]);
-        {
-          const std::size_t q = n / nlev_s;
-          if (own.pole_row[q] >= 0) {
-            ++n_pl;
-            if (d > md_pl) md_pl = d;
-          } else if (!own.esmf_w.empty() && std::isfinite(own.esmf_w[q][0])) {
-            ++n_w;
-            if (d > md_w) md_w = d;
-          } else {
-            ++n_fb;
-            if (d > md_fb) md_fb = d;
-          }
-        }
-        const double r = d / std::max(std::fabs(a[n]), 1e-300);
-        if (d > md) md = d;
-        if (r > mr) {
-          mr = r;
-          const std::size_t rest = n / nlev_s;
-          worst_i = rest % static_cast<std::size_t>(nmlonp1) + 1;
-          worst_j = rest / static_cast<std::size_t>(nmlonp1) + 1;
-          worst_lat =
-              routes.mag_lat_deg[(worst_j - 1) * nmlonp1 + (worst_i - 1)];
-        }
-        if (std::fabs(a[n]) > absmax) absmax = std::fabs(a[n]);
-        if (a[n] == 0.0 && d > 0.0) {
-          ++n_esmf_zero;
-          if (std::fabs(b[n]) > ours_only_max) ours_only_max = std::fabs(b[n]);
-        } else if (a[n] != 0.0 && b[n] == 0.0) {
-          ++n_ours_zero;
-          if (std::fabs(a[n]) > ours_zero_max) ours_zero_max = std::fabs(a[n]);
-        } else if (d > 0.0) {
-          ++n_both;
-          const double mlat = routes.mag_lat_deg[n / nlev_s];
-          const double aa = std::fabs(mlat);
-          if (aa <= 60.0) {
-            ++n_in;
-            if (d > md_in) md_in = d;
-            if (r > mr_in) mr_in = r;
-          }
-          if (d > 1e-12 * absmax) {
-            const int band = aa <= 60.0   ? 0
-                             : aa <= 80.0 ? 1
-                             : aa <= 88.0 ? 2
-                                          : 3;
-            ++band_big[band];
-          }
-          if (r > true_mr) {
-            true_mr = r;
-            const std::size_t rest = n / nlev_s;
-            true_i = rest % static_cast<std::size_t>(nmlonp1) + 1;
-            true_j = rest / static_cast<std::size_t>(nmlonp1) + 1;
-            true_k = n % nlev_s + 1;
-          }
-        }
-      }
-      std::fprintf(
-          stderr,
-          "[regridcheck] f=%zu 最大绝对差 %.3e 最大相对差 %.3e "
-          "(峰值 %.3e) n=%zu | 最大差发生在磁 i=%zu j=%zu 其地理纬 %.2f，"
-          "源地理纬区间 [%.2f, %.2f]\n",
-          f, md, mr, absmax, a.size(), worst_i, worst_j, worst_lat,
-          routes.geo_lat_deg.front(), routes.geo_lat_deg.back());
-      std::fprintf(
-          stderr,
-          "[regridcheck]   分类：ESMF 未写(=0)而我方有值 %zu 格，最大 "
-          "%.3e；我方写 0 而 ESMF 有值 %zu 格，最大 %.3e；"
-          "两边都有值却不同 %zu 格，最大相对差 %.3e（磁 i=%zu j=%zu k=%zu）\n",
-          n_esmf_zero, ours_only_max, n_ours_zero, ours_zero_max, n_both,
-          true_mr, true_i, true_j, true_k);
-      std::fprintf(
-          stderr,
-          "[regridcheck]   按权重来源分：反解 %zu 格最大绝对差 %.3e | 解析退回 "
-          "%.3e（%zu 格）| 极点环 %.3e（%zu 格）\n",
-          n_w, md_w, md_fb, n_fb, md_pl, n_pl);
-      std::fprintf(
-          stderr,
-          "[regridcheck]   |磁地理纬|<=60 内点 %zu 格：最大绝对差 %.3e 最大"
-          "相对差 %.3e | 差 > 1e-12×峰值 的格数按纬带（<=60 / <=80 / <=88 /"
-          " >88）%zu %zu %zu %zu\n",
-          n_in, md_in, mr_in, band_big[0], band_big[1], band_big[2],
-          band_big[3]);
-      // Shift scan: for CENTER-staggered source fields ESMF performs bilinear interpolation on
-      // **cell centers** (inflating coordinates into a corner grid then unfudging), whereas
-      // regrid.cc treats given coordinates as **nodes**, differing by half a cell. If shifting
-      // +-half step collapses max relative error to roundoff, that accounts for the 98% gap
-      // (open question in §6.68), and a custom engine needs "half-step + cell-center" placement.
-      std::vector<double> shift_dst(a.size());
-      for (const auto& sh : shifts) {
-        std::vector<double> dlon(routes.mag_lon_deg.size());
-        std::vector<double> dlat(routes.mag_lat_deg.size());
-        for (std::size_t q = 0; q < dlon.size(); ++q) {
-          dlon[q] = routes.mag_lon_deg[q] + sh[0];
-          dlat[q] = routes.mag_lat_deg[q] + sh[1];
-        }
-        const RegridMap m =
-            BuildBilinearMap(nlon, nlat, slon, slat, dlon, dlat);
-        ApplyRegrid(m, nmlev, src, shift_dst);
-        double smd = 0.0, smr = 0.0;
-        for (std::size_t n = 0; n < a.size(); ++n) {
-          const double d = std::fabs(a[n] - shift_dst[n]);
-          if (d > smd) smd = d;
-          const double r = d / std::max(std::fabs(a[n]), 1e-300);
-          if (r > smr) smr = r;
-        }
-        std::fprintf(stderr,
-                     "[regridcheck]   平移 dlon=%+.2f dlat=%+.2f：最大绝对差 "
-                     "%.3e 最大相对差 %.3e\n",
-                     sh[0], sh[1], smd, smr);
-      }
-      // Weight probe (run once on field 0): set a single source cell to 1 and all others
-      // to 0, run one full-field ESMF apply, and read back the target point -- giving ESMF's
-      // exact weights for that destination. Using mid-latitude magnetic point i=40, j=50,
-      // scan its surrounding 8x8 source cells and print ESMF's support and weights alongside
-      // `regrid.cc`'s (i0, j0, fx, fy) to pinpoint the positioning/weighting scheme.
-      if (f == 0) {
-        const int pd_i = 40, pd_j = 50;
-        const std::size_t d = static_cast<std::size_t>(pd_j - 1) * nmlonp1 +
-                              static_cast<std::size_t>(pd_i - 1);
-        const double dx = routes.mag_lon_deg[d];
-        const double dy = routes.mag_lat_deg[d];
-        std::fprintf(stderr,
-                     "[regridprobe] 目的点 磁 i=%d j=%d 地理 (%.4f, %.4f)；"
-                     "我方地图 i0=%d j0=%d fx=%.6f fy=%.6f pole=%d\n",
-                     pd_i, pd_j, dx, dy, own.i0[d] + 1, own.j0[d] + 1,
-                     own.fx[d], own.fy[d], own.pole_row[d]);
-        const std::size_t nsrc_cells =
-            static_cast<std::size_t>(nlon) * nlat * nmlev;
-        for (int jj = own.j0[d] - 2; jj <= own.j0[d] + 4; ++jj) {
-          for (int ii = own.i0[d] - 2; ii <= own.i0[d] + 5; ++ii) {
-            if (jj < 0 || jj >= nlat || ii < 0 || ii >= nlon) continue;
-            std::vector<double> basis(nsrc_cells, 0.0);
-            for (int k = 0; k < nmlev; ++k) {
-              basis[(static_cast<std::size_t>(jj) * nlon + ii) *
-                        static_cast<std::size_t>(nmlev) +
-                    k] = 1.0;
-            }
-            std::vector<double> w(static_cast<std::size_t>(n_dst) * nmlev, 0.0);
-            EsmfGeoToMag(*routes.routes, nmlev, basis, w);
-            const double w0 = w[d * static_cast<std::size_t>(nmlev)];
-            const double w1 = w[d * static_cast<std::size_t>(nmlev) +
-                                static_cast<std::size_t>(nmlev - 1)];
-            if (w0 != 0.0 || w1 != 0.0) {
-              std::fprintf(
-                  stderr,
-                  "[regridprobe]   源单元 i=%d j=%d (lon %.2f lat %.2f) "
-                  "权重 k=1 %.6f  k=%d %.6f\n",
-                  ii + 1, jj + 1, slon[static_cast<std::size_t>(ii)],
-                  slat[static_cast<std::size_t>(jj) * nlon], w0, nmlev, w1);
-            }
-          }
-        }
-        // Ramp field: src = source node row (or column) index. Because row index varies only
-        // with j, the target value is exactly j0 + fy -> one apply yields ESMF's fy for **all**
-        // 7760 destination points (and column index yields fx). Comparing against our (fx, fy)
-        // and the "uniform in sin(lat)" hypothesis identifies the exact placement rule.
-        std::vector<double> ramp_j(
-            static_cast<std::size_t>(nlon) * nlat * nmlev, 0.0);
-        std::vector<double> ramp_i(ramp_j.size(), 0.0);
-        for (int jj = 0; jj < nlat; ++jj) {
-          for (int ii = 0; ii < nlon; ++ii) {
-            for (int k = 0; k < nmlev; ++k) {
-              const std::size_t q = (static_cast<std::size_t>(jj) * nlon + ii) *
-                                        static_cast<std::size_t>(nmlev) +
-                                    static_cast<std::size_t>(k);
-              ramp_j[q] = static_cast<double>(jj);
-              ramp_i[q] = static_cast<double>(ii);
-            }
-          }
-        }
-        std::vector<double> vj(a.size()), vi(a.size());
-        EsmfGeoToMag(*routes.routes, nmlev, ramp_j, vj);
-        EsmfGeoToMag(*routes.routes, nmlev, ramp_i, vi);
-        const int klat[6] = {0, 15, 30, 45, 60, 75};  // binned by |geographic lat|
-        double dfx_max[6] = {}, dfy_max[6] = {}, dfsin_max[6] = {};
-        double dfy_sum[6] = {}, dfy_sin_sum[6] = {};
-        long dfy_cnt[6] = {};
-        for (int q = 0; q < n_dst; ++q) {
-          if (own.pole_row[q] >= 0) continue;
-          const int j0 = own.j0[q], i0 = own.i0[q];
-          const double my_lat = routes.mag_lat_deg[q];
-          int band = 0;
-          for (int b = 5; b >= 0; --b) {
-            if (std::fabs(my_lat) >= klat[b]) {
-              band = b;
-              break;
-            }
-          }
-          const double fy_es = vj[static_cast<std::size_t>(q) * nmlev] - j0;
-          const double dfy = fy_es - own.fy[q];
-          // Fraction at the same destination under "uniform in sin(lat)"
-          const double la0 = slat[static_cast<std::size_t>(j0) * nlon];
-          const double la1 =
-              slat[static_cast<std::size_t>(std::min(j0 + 1, nlat - 1)) * nlon];
-          const double fy_sin =
-              (std::sin(my_lat * M_PI / 180.0) - std::sin(la0 * M_PI / 180.0)) /
-              (std::sin(la1 * M_PI / 180.0) - std::sin(la0 * M_PI / 180.0));
-          const double dfsin = fy_sin - own.fy[q];
-          if (std::fabs(dfy) > dfy_max[band]) dfy_max[band] = std::fabs(dfy);
-          if (std::fabs(dfsin) > dfsin_max[band])
-            dfsin_max[band] = std::fabs(dfsin);
-          dfy_sum[band] += dfy;
-          dfy_sin_sum[band] += dfsin;
-          ++dfy_cnt[band];
-          if (i0 != nlon - 1) {  // skip seam column where source i1 wraps around
-            const double fx_es = vi[static_cast<std::size_t>(q) * nmlev] - i0;
-            if (std::fabs(fx_es - own.fx[q]) > dfx_max[band])
-              dfx_max[band] = std::fabs(fx_es - own.fx[q]);
-          }
-        }
-        std::fprintf(stderr,
-                     "[regridprobe]   |fy| 差按纬度带（max/mean）与 sin 假设、"
-                     "|fx| 差：\n");
-        {
-          // Polar-ring points (classified as "ring average" by our map): what effective
-          // source row index does ESMF give? Equal to outermost node row => clamps or ring-averages;
-          // larger => extrapolates along the last two node rows.
-          double row_min = 1e30, row_max = -1e30;
-          std::size_t n_pole = 0;
-          for (int q = 0; q < n_dst; ++q) {
-            if (own.pole_row[q] < 0) continue;
-            ++n_pole;
-            const double r = vj[static_cast<std::size_t>(q) * nmlev];
-            if (r < row_min) row_min = r;
-            if (r > row_max) row_max = r;
-          }
-          std::fprintf(
-              stderr,
-              "[regridprobe]   我方 pole_row 点 %zu 个：ESMF 的等效源行号 "
-              "[%.6f, %.6f]，最外结点行号 %d\n",
-              n_pole, row_min, row_max, nlat - 1);
-          // Second criterion (via column-index ramp): ring average yields (nlon-1)/2 for any
-          // destination point, whereas clamping lat to the outermost node row and interpolating
-          // in longitude yields that point's own i0+fx. They differ only on this subset.
-          const double dl = slon[1] - slon[0];
-          for (int q = 0; q < n_dst; ++q) {
-            if (own.pole_row[q] < 0) continue;
-            double xx = routes.mag_lon_deg[q];
-            while (xx < slon[0]) xx += 360.0;
-            while (xx >= slon[0] + 360.0) xx -= 360.0;
-            int ix = static_cast<int>(std::floor((xx - slon[0]) / dl));
-            ix = std::clamp(ix, 0, nlon - 1);
-            std::fprintf(stderr,
-                         "[regridprobe]     极点 磁(%d,%d) 地理(%.4f,%.4f) 我方"
-                         "环平均行=%d | ESMF 等效列 %.6f | 环平均 %.6f | "
-                         "钳位+经插值 %.6f\n",
-                         q % nmlonp1 + 1, q / nmlonp1 + 1,
-                         routes.mag_lon_deg[q], routes.mag_lat_deg[q],
-                         own.pole_row[q],
-                         vi[static_cast<std::size_t>(q) * nmlev],
-                         (nlon - 1) / 2.0, ix + (xx - slon[ix]) / dl);
-          }
-        }
-        {
-          // Points outside source latitude coverage (source nodes span +-88.75 deg; 6 polar
-          // magnetic points fall outside): neither "ring average" nor "clamp + lon interp"
-          // matches ESMF, so scan ESMF's stencil directly by setting one source cell to 1 and
-          // the rest to 0 per apply. Only scans the 3 outermost north/south rows (864 applies ~ 5 s),
-          // and only when TIEGCM_REGRID_STENCIL=1.
-          const char* se = std::getenv("TIEGCM_REGRID_STENCIL");
-          if (se != nullptr && se[0] == '1') {
-            std::vector<int> fringe;
-            const double ylo = slat[0];
-            const double yhi = slat[static_cast<std::size_t>(nlat - 1) * nlon];
-            for (int q = 0; q < n_dst; ++q) {
-              const double y = routes.mag_lat_deg[q];
-              if (y > yhi || y < ylo) fringe.push_back(q);
-            }
-            std::fprintf(stderr, "[regridstencil] 越界目的点 %zu 个\n",
-                         fringe.size());
-            const std::vector<int> rows = {0,        1,        2,
-                                           nlat - 3, nlat - 2, nlat - 1};
-            const std::size_t nsrc =
-                static_cast<std::size_t>(nlon) * nlat * nmlev;
-            std::vector<double> basis(nsrc, 0.0), w(a.size(), 0.0);
-            std::vector<double> wsum(fringe.size(), 0.0);
-            for (int jj : rows) {
-              for (int ii = 0; ii < nlon; ++ii) {
-                std::fill(basis.begin(), basis.end(), 0.0);
-                for (int k = 0; k < nmlev; ++k) {
-                  basis[(static_cast<std::size_t>(jj) * nlon + ii) *
-                            static_cast<std::size_t>(nmlev) +
-                        k] = 1.0;
-                }
-                std::fill(w.begin(), w.end(), 0.0);
-                EsmfGeoToMag(*routes.routes, nmlev, basis, w);
-                for (std::size_t p = 0; p < fringe.size(); ++p) {
-                  const std::size_t q = static_cast<std::size_t>(fringe[p]);
-                  const double v = w[q * nmlev];
-                  const double v2 = w[q * nmlev + (nmlev - 1)];
-                  wsum[p] += v;
-                  if (v != 0.0 || v2 != 0.0) {
-                    std::fprintf(
-                        stderr,
-                        "[regridstencil] 目的(磁 %d,%d) 地理(%.4f,"
-                        "%.4f) <- 源(i=%d,j=%d) w_k1=%.6f w_k63=%.6f\n",
-                        static_cast<int>(q) % nmlonp1 + 1,
-                        static_cast<int>(q) / nmlonp1 + 1,
-                        routes.mag_lon_deg[q], routes.mag_lat_deg[q], ii + 1,
-                        jj + 1, v, v2);
-                  }
-                }
-              }
-            }
-            for (std::size_t p = 0; p < fringe.size(); ++p) {
-              const std::size_t q = static_cast<std::size_t>(fringe[p]);
-              std::fprintf(stderr,
-                           "[regridstencil]   目的(磁 %d,%d) 地理(%.4f,%.4f) "
-                           "扫描到的权重和 = %.6f\n",
-                           static_cast<int>(q) % nmlonp1 + 1,
-                           static_cast<int>(q) / nmlonp1 + 1,
-                           routes.mag_lon_deg[q], routes.mag_lat_deg[q],
-                           wsum[p]);
-            }
-          }
-        }
-        for (int b = 0; b < 6; ++b) {
-          if (!dfy_cnt[b]) continue;
-          std::fprintf(stderr,
-                       "[regridprobe]     |lat|>=%d: dfy max %.3e mean %.3e | "
-                       "sin 假设 max %.3e mean %.3e | dfx max %.3e | n=%ld\n",
-                       klat[b], dfy_max[b], dfy_sum[b] / dfy_cnt[b],
-                       dfsin_max[b], dfy_sin_sum[b] / dfy_cnt[b], dfx_max[b],
-                       dfy_cnt[b]);
-        }
-        {
-          // Print the top 12 worst destination points with their coordinates and ESMF's implied
-          // fractions -- most points are already at roundoff, so these few outliers determine
-          // whether an engine swap clears the bar (seams, corners, or specific source cells).
-          std::vector<double> perq(static_cast<std::size_t>(n_dst), 0.0);
-          for (std::size_t n = 0; n < a.size(); ++n) {
-            const double d = std::fabs(a[n] - b[n]);
-            double& slot = perq[n / static_cast<std::size_t>(nmlev)];
-            if (d > slot) slot = d;
-          }
-          for (int rank = 0; rank < 12; ++rank) {
-            std::size_t best = 0;
-            double bv = 0.0;
-            for (int q = 0; q < n_dst; ++q) {
-              if (perq[static_cast<std::size_t>(q)] > bv) {
-                bv = perq[static_cast<std::size_t>(q)];
-                best = static_cast<std::size_t>(q);
-              }
-            }
-            if (!(bv > 0.0)) break;
-            perq[best] = -1.0;  // mark this rank as consumed
-            const int jj = static_cast<int>(best) / nmlonp1;
-            const int ii = static_cast<int>(best) - jj * nmlonp1;
-            const int j0 = own.j0[best], i0 = own.i0[best];
-            const double fy_es = vj[best * nmlev] - j0;
-            const double fx_es =
-                (i0 != nlon - 1) ? (vi[best * nmlev] - i0) : std::nan("");
-            std::fprintf(stderr,
-                         "[regridtop] #%d 磁(%d,%d) 地理(%.4f,%.4f) 单格最大差 "
-                         "%.3e | 我方 i0=%d j0=%d fx=%.6f fy=%.6f pole=%d "
-                         "ring=%.6f | ESMF fx=%.6f fy=%.6f\n",
-                         rank + 1, ii + 1, jj + 1, routes.mag_lon_deg[best],
-                         routes.mag_lat_deg[best], bv, i0, j0, own.fx[best],
-                         own.fy[best], own.pole_row[best], own.ring_w[best],
-                         fx_es, fy_es);
-          }
-        }
-        // Dump ESMF's (fx, fy) alongside ours to a sidecar file so offline fitting (spherical
-        // bilinear inversion, area ratios, great-circle parameters, etc.) can test hypotheses
-        // without rerunning the model. Written only when TIEGCM_REGRID_DUMP=<path> is set.
-        const char* dump_path = std::getenv("TIEGCM_REGRID_DUMP");
-        if (dump_path != nullptr) {
-          std::FILE* fp = std::fopen(dump_path, "w");
-          if (fp != nullptr) {
-            std::fprintf(fp,
-                         "# i j dst_lon dst_lat i0 j0 fx_our fy_our "
-                         "fx_esmf fy_esmf pole_row\n");
-            for (int q = 0; q < n_dst; ++q) {
-              const int jj = q / nmlonp1;
-              const int ii = q - jj * nmlonp1;
-              const double fy_es =
-                  vj[static_cast<std::size_t>(q) * nmlev] - own.j0[q];
-              double fx_es = -1.0;
-              if (own.i0[q] != nlon - 1) {
-                fx_es = vi[static_cast<std::size_t>(q) * nmlev] - own.i0[q];
-              }
-              std::fprintf(fp,
-                           "%d %d %.10f %.10f %d %d %.10f %.10f %.10f "
-                           "%.10f %d\n",
-                           ii + 1, jj + 1, routes.mag_lon_deg[q],
-                           routes.mag_lat_deg[q], own.i0[q] + 1, own.j0[q] + 1,
-                           own.fx[q], own.fy[q], fx_es, fy_es, own.pole_row[q]);
-            }
-            std::fclose(fp);
-          }
-        }
-      }
-    }
-    EsmfSetUseOwn(*routes.routes, own_saved);
-  }
-
-  // Benchmark whether switching engines pays off: time 20 calls each of ESMF apply vs our
-  // ApplyRegrid (map built once, matching the route handle) on the same geo->mag 3D field.
-  // Runs only when TIEGCM_REGRID_BENCH=1 on np1 with the real grid.
   if (const char* b = std::getenv("TIEGCM_REGRID_BENCH"); b && b[0] == '1') {
     const std::vector<double>& src = *sources[0];
     std::vector<double> dst(static_cast<std::size_t>(n_dst) * nmlev, 0.0);
@@ -1107,21 +643,16 @@ std::expected<DynamoPrepared, std::string> PrepareDynamoInputs(
     const RegridMap m = BuildBilinearMap(
         nlon, nlat, slon2, slat2, routes.mag_lon_deg, routes.mag_lat_deg);
     const auto t1 = std::chrono::steady_clock::now();
-    for (int it = 0; it < 20; ++it)
-      EsmfGeoToMag(*routes.routes, nmlev, src, dst);
-    const auto t2 = std::chrono::steady_clock::now();
     for (int it = 0; it < 20; ++it) ApplyRegrid(m, nmlev, src, dst);
-    const auto t3 = std::chrono::steady_clock::now();
+    const auto t2 = std::chrono::steady_clock::now();
     std::fprintf(
         stderr,
-        "[regridbench] 建地图 %.1f ms | ESMF apply %.1f ms/次 | 自有 apply "
-        "%.1f ms/次 | 尺寸 %d 点 × %d 层\n",
+        "[regridbench] 建地图 %.1f ms | 自有 apply %.1f ms/次 | "
+        "尺寸 %d 点 × %d 层\n",
         std::chrono::duration<double, std::milli>(t1 - t0).count(),
         std::chrono::duration<double, std::milli>(t2 - t1).count() / 20.0,
-        std::chrono::duration<double, std::milli>(t3 - t2).count() / 20.0,
         n_dst, nmlev);
   }
-
   const int nsrc = static_cast<int>(sources.size());
   const std::size_t src_size = static_cast<std::size_t>(n_dst) * nmlev;
   const std::size_t row = static_cast<std::size_t>(nmlonp1) * nmlev;

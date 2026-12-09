@@ -16,33 +16,6 @@ target_compile_options(tiegcm_fortran_apex PRIVATE
   -O2 -fdefault-real-8 -fdefault-double-8 -ffree-line-length-none
 )
 
-# ESMF single-PET init wrapper: ESMF's C interface requires the whole grid on
-# this PET, whereas the default VM splits the grid when np>1. When MPI is
-# already initialized, the wrapper initializes ESMF with MPI_COMM_SELF (an
-# independent single-PET environment per rank); see esmf_single.F90 for details.
-find_package(MPI REQUIRED COMPONENTS Fortran)
-find_path(TIEGCM_ESMF_MOD esmf.mod PATHS "$ENV{CONDA_PREFIX}/mod" REQUIRED)
-find_library(TIEGCM_ESMF_F90LIB esmf_fullylinked REQUIRED)
-add_library(tiegcm_fortran_esmf STATIC
-  esmf_single.F90
-)
-add_library(tiegcm::fortran_esmf ALIAS tiegcm_fortran_esmf)
-set_target_properties(tiegcm_fortran_esmf PROPERTIES
-  POSITION_INDEPENDENT_CODE ON
-)
-target_include_directories(tiegcm_fortran_esmf PRIVATE
-  "${TIEGCM_ESMF_MOD}" "$ENV{CONDA_PREFIX}/include"
-)
-target_link_libraries(tiegcm_fortran_esmf PRIVATE
-  MPI::MPI_Fortran "${TIEGCM_ESMF_F90LIB}"
-)
-# esmf.mod is compiled with default real(4)/default integer; the wrapper uses
-# only integer and logical arguments and avoids -fdefault-real-8 to prevent
-# interface kind mismatches.
-target_compile_options(tiegcm_fortran_esmf PRIVATE
-  -O2 -ffree-line-length-none
-)
-
 # cofrm reference implementation: exposes gb/gv interpolated from apex::cofrm's
 # hardcoded IGRF table to C++. Shares the mod dir with fortran_apex
 # (cofrm_ref.F90 uses apex). Linked only by test_igrf.

@@ -25,12 +25,13 @@ Academic Research License Agreement contained in the file `LICENSE`
    Schur-complement / block-tridiagonal / right-preconditioned GMRES solver,
    added shared-memory MPI halo windows (`MPI_Win_allocate_shared`), and added
    AVX2-vectorized math kernels.
-3. **Retained Fortran Glue & Test References (`fortran/`)**:
-   - Production binary still links one thin Fortran wrapper:
-     `fortran/esmf_single.F90` (`tiegcm_coupling`).
-   - Remaining files in `fortran/` (`apex.F90`, `wei05sc_ref.F90`,
-     `stencils_ref.F90`, `integrals_ref.F90`, `fft9.F`, etc.) are retained
-     solely as reference backends for GoogleTest differential verification.
+3. **Optional Fortran Reference Backends (`fortran/`)**:
+   - Production binary `tiegcm_cpp` and default builds are 100% pure C++23 with
+     zero Fortran or ESMF dependencies.
+   - Files in `fortran/` (`apex.F90`, `wei05sc_ref.F90`, `stencils_ref.F90`,
+     `integrals_ref.F90`, `fft9.F`, etc.) are retained solely as optional
+     reference backends (`-DTIEGCM_ENABLE_FORTRAN_REF=ON`) for GoogleTest
+     differential verification.
 4. **External Data & Validation Scope**:
    Pins official IAGA IGRF-14 coefficients in `data/igrf/igrf14coeffs.txt`.
    Large forcing/boundary NetCDF files (`TIEGCM-Data`) and Weimer/AMIE input

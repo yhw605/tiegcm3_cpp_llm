@@ -11,7 +11,6 @@
 #include "domain.h"
 #include "dynamo.h"
 #include "dynamo_inputs.h"
-#include "esmf_regrid.h"
 #include "global_gather.h"
 #include "grid.h"
 #include "heelis.h"
@@ -20,6 +19,7 @@
 #include "mag_grid.h"
 #include "magpres.h"
 #include "phase_timing.h"
+#include "regrid.h"
 #include "surface.h"
 #include "swdot.h"
 
@@ -473,7 +473,8 @@ std::expected<void, std::string> PressureCurrent(
             displs[static_cast<std::size_t>(r)];
       }
     }
-    std::vector<double>& all = sc->all;  // Full-domain staging buffer used only by recipients
+    std::vector<double>& all =
+        sc->all;  // Full-domain staging buffer used only by recipients
     all.resize(mine_field >= 0 ? static_cast<std::size_t>(sc->total) : 1);
     MPI_Alltoallv(local.data(), scount.data(), sdisp.data(), MPI_DOUBLE,
                   all.data(), rcount.data(), rdisp.data(), MPI_DOUBLE,
@@ -561,8 +562,8 @@ std::expected<void, std::string> MagToGeo2dBatch3(
   d2.resize(ndst);
   const double* srcs[3] = {m0.data(), m1.data(), m2.data()};
   double* dsts[3] = {d0.data(), d1.data(), d2.data()};
-  EsmfMagToGeo2dBatchFromMag(*map.routes, rect.i0, rect.i1, rect.j0, rect.j1, 3,
-                             srcs, dsts);
+  MagToGeo2dBatchFromMag(*map.routes, rect.i0, rect.i1, rect.j0, rect.j1, 3,
+                         srcs, dsts);
   Surface* gs[3] = {g0, g1, g2};
   for (int f = 0; f < 3; ++f) {
     const double* src = dsts[f];
@@ -711,7 +712,7 @@ std::expected<void, std::string> SolveDynamo(DynamoSession* session,
   // avoiding "gather full field then wait for owner". Falls back to Alltoallv if
   // the map or decomposition mismatches; both paths evaluate identical expressions.
   const bool own_map = session->maps.routes != nullptr &&
-                       EsmfOwnGeoToMag(*session->maps.routes) != nullptr;
+                       OwnGeoToMag(*session->maps.routes) != nullptr;
   bool use_shared = false;
   if (own_map) {
     if (gsize > 1) {

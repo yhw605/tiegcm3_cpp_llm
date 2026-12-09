@@ -4,7 +4,7 @@
 #include <vector>
 
 #include "dynamo_coupling.h"
-#include "esmf_regrid.h"
+#include "regrid.h"
 
 namespace {
 
@@ -119,23 +119,21 @@ TEST(DynamoCoupling, TheRectRouteMatchesTheFullDomainRoute) {
   const int nj = rect.j1 - rect.j0 + 1;
   ASSERT_EQ(ref.model.size(), static_cast<std::size_t>(ni) * nj * nlev);
 
-  auto opened = tiegcm::OpenMagToGeoRect(*map.routes, rect.i0, rect.i1, rect.j0,
-                                        rect.j1);
-  ASSERT_TRUE(opened.has_value()) << opened.error();
   std::vector<double> compact(static_cast<std::size_t>(nmlon) * nmlat * nmlev);
   for (int j = 1; j <= nmlat; ++j) {
     for (int i = 1; i <= nmlon; ++i) {
       for (int k = 0; k < nmlev; ++k) {
         compact[static_cast<std::size_t>((j - 1) * nmlon + (i - 1)) * nmlev +
-                k] = mag3d[static_cast<std::size_t>((j - 1) * nmlonp1 + (i - 1)) *
-                               nmlev +
-                           k];
+                k] =
+            mag3d[static_cast<std::size_t>((j - 1) * nmlonp1 + (i - 1)) *
+                      nmlev +
+                  k];
       }
     }
   }
   std::vector<double> full(static_cast<std::size_t>(ni) * nj * nmlev, -1.0);
-  tiegcm::EsmfMagToGeoRect(*map.routes, rect.i0, rect.i1, rect.j0, rect.j1,
-                           nmlev, compact, full);
+  tiegcm::MagToGeoRect(*map.routes, rect.i0, rect.i1, rect.j0, rect.j1, nmlev,
+                       compact, full);
   std::vector<double> got(static_cast<std::size_t>(ni) * nj * nlev, 0.0);
   for (std::size_t c = 0; c < static_cast<std::size_t>(ni) * nj; ++c) {
     for (int k = 1; k <= nlev; ++k) {

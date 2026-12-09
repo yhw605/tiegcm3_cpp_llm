@@ -1,12 +1,17 @@
 cmake_minimum_required(VERSION 3.30)
 
 # C is only needed for NetCDF with MPI-IO: its CMake package looks for the MPI C component.
-# Fortran is for the apex transitional backend (cpp/fortran); can be removed once apex moves to C++.
-project(tiegcm_cpp LANGUAGES CXX C Fortran)
+project(tiegcm_cpp LANGUAGES CXX C)
 
-# The conda activation script sets $FC to the Fortran compiler; pick it up before project() enables Fortran.
-if(DEFINED ENV{FC} AND NOT CMAKE_Fortran_COMPILER)
-  set(CMAKE_Fortran_COMPILER "$ENV{FC}")
+option(TIEGCM_ENABLE_FORTRAN_REF
+  "Enable Fortran reference differential tests (requires a Fortran compiler)"
+  OFF)
+if(TIEGCM_ENABLE_FORTRAN_REF)
+  # The conda activation script sets $FC to the Fortran compiler; pick it up before enabling Fortran.
+  if(DEFINED ENV{FC} AND NOT CMAKE_Fortran_COMPILER)
+    set(CMAKE_Fortran_COMPILER "$ENV{FC}")
+  endif()
+  enable_language(Fortran)
 endif()
 
 # Original Fortran model under ../tiegcm/src does not participate in this build
@@ -121,6 +126,8 @@ endif()
 
 enable_testing()
 
-add_subdirectory(fortran)
+if(TIEGCM_ENABLE_FORTRAN_REF)
+  add_subdirectory(fortran)
+endif()
 add_subdirectory(src)
 add_subdirectory(tests)

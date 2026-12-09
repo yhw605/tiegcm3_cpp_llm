@@ -42,6 +42,7 @@
 #include <string>
 #include <vector>
 
+#include "bgrddata.h"
 #include "constants.h"
 #include "domain.h"
 #include "dynamics_step.h"
@@ -50,7 +51,6 @@
 #include "gswm.h"
 #include "halo.h"
 #include "helium.h"
-#include "bgrddata.h"
 #include "hough.h"
 #include "input.h"
 #include "ion_drag.h"
@@ -213,8 +213,9 @@ struct DragBound {
   double max_relative;
   int last_level;  // Highest level index included in comparison; 0 means up to nlevp1
 };
-constexpr int kDragAllLevels = 0;    // Full-level fields: lxx/lyy/lxy/lyx/lam1
-constexpr int kDragHalfLevels = -1;  // Half-level fields: ped/hall (Fortran only writes up to lev1-1)
+constexpr int kDragAllLevels = 0;  // Full-level fields: lxx/lyy/lxy/lyx/lam1
+constexpr int kDragHalfLevels =
+    -1;  // Half-level fields: ped/hall (Fortran only writes up to lev1-1)
 
 // Asserted tier after seeding minor ions: max diff as fraction of field peak, k<=45 only.
 // After adding the gating on 2026-10-14 ("when calc_helium=0, reader skips HE/HE_NM and readsource
@@ -487,7 +488,10 @@ class FortranOneStepTest : public ::testing::Test {
       hough.use_diurnal = !gswm_present[0];
     }
     const tiegcm::LowerBoundaryForcing forcing{
-        &tides, gswm_present, &hough, input_.step_seconds,
+        &tides,
+        gswm_present,
+        &hough,
+        input_.step_seconds,
         time.Seconds() / input_.step_seconds,
         bgrd ? &*bgrd : nullptr};
     auto updated = tiegcm::UpdateLowerBoundary(forcing, grid_.Nlon(),
@@ -558,8 +562,8 @@ class FortranOneStepTest : public ::testing::Test {
     if (input_.physics.aurora) {
       const double secs = static_cast<double>(
           step_time_.hour * 3600 + step_time_.minute * 60 + step_time_.second);
-      sun = tiegcm::ApexFortranBackend().Sunloc(input_.calendar.start_year,
-                                                step_time_.day, secs);
+      sun = tiegcm::ApexCppBackend().Sunloc(input_.calendar.start_year,
+                                            step_time_.day, secs);
       config.sun = &sun;
       config.power = input_.forcing.power;
       config.ctpoten = input_.forcing.ctpoten;
@@ -1291,16 +1295,17 @@ TEST_F(FortranNbyte8SecondaryTest, DoubleFrameMatchesFortranBitwise) {
     const std::vector<double> diff = CompareField(
         want, [&](int k, int i, int j) { return got.At(k, i, j); }, nlev);
     if (rank_ == 0) {
-      std::printf("%-6s double 最大相对偏差 %.3e（绝对 %.3e，k=%d i=%d j=%d）\n",
-                  name.c_str(), diff[1], diff[0], static_cast<int>(diff[2]),
-                  static_cast<int>(diff[3]), static_cast<int>(diff[4]));
+      std::printf(
+          "%-6s double 最大相对偏差 %.3e（绝对 %.3e，k=%d i=%d j=%d）\n",
+          name.c_str(), diff[1], diff[0], static_cast<int>(diff[2]),
+          static_cast<int>(diff[3]), static_cast<int>(diff[4]));
     }
     if (diff[1] > worst) {
       worst = diff[1];
       worst_name = name;
     }
-    EXPECT_LE(diff[1], 1e-9) << name << " double 偏差 " << diff[1]
-                             << " 超出 1e-9";
+    EXPECT_LE(diff[1], 1e-9)
+        << name << " double 偏差 " << diff[1] << " 超出 1e-9";
   }
   if (rank_ == 0) {
     std::printf("nbyte8 最差一档：%s %.3e\n", worst_name.c_str(), worst);
@@ -1691,7 +1696,7 @@ class FortranDynamoOneStepTest : public FortranOneStepTest {
     FortranOneStepTest::SetUp();
     if (HasFatalFailure() || IsSkipped()) return;
 
-    tiegcm::ApexFortranBackend apex;
+    tiegcm::ApexCppBackend apex;
     if (input_.magnetic.has_value() && !input_.magnetic->igrf_coeffs.empty()) {
       auto loaded = apex.UseIgrfFile(input_.magnetic->igrf_coeffs);
       ASSERT_TRUE(loaded.has_value()) << loaded.error();
@@ -1732,7 +1737,7 @@ class FortranDynamoOneStepTest : public FortranOneStepTest {
 
     const double secs = static_cast<double>(
         step_time_.hour * 3600 + step_time_.minute * 60 + step_time_.second);
-    const tiegcm::SunLocation sun = tiegcm::ApexFortranBackend().Sunloc(
+    const tiegcm::SunLocation sun = tiegcm::ApexCppBackend().Sunloc(
         input_.calendar.start_year, step_time_.day, secs);
     tiegcm::DynamoForcing forcing;
     forcing.ctpoten = input_.forcing.ctpoten;

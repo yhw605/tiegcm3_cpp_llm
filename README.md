@@ -44,19 +44,19 @@ the **NCAR TIE-GCM Open Source Academic Research License Agreement** in
 
 ---
 
-## Repository Layout & Residual Fortran Dependencies
+## Repository Layout & Optional Fortran References
 
 - `src/` (~41.1k lines of C++23/H via `cloc`, ported from ~44.7k lines of Fortran
   in upstream `tiegcm/src`): driver, dynamics, composition/chemistry,
   electrodynamics (Apex, IGRF-14, Heelis, Weimer, AMIE, Schur-complement /
-  GMRES potential solver), forcing, coupling, MPI shared-memory halo exchange,
-  and NetCDF I/O.
-- `fortran/`:
-  - **Still linked by `tiegcm_cpp`**: `esmf_single.F90` (single-PET ESMF
-    initializer in `tiegcm_coupling`).
+  GMRES potential solver), forcing, pure C++ spherical bilinear coupling, MPI
+  shared-memory halo exchange, and NetCDF I/O. Production `tiegcm_cpp` builds
+  and runs in pure C++23 with zero Fortran or ESMF dependencies.
+- `fortran/` (disabled by default; built only with
+  `-DTIEGCM_ENABLE_FORTRAN_REF=ON`):
   - **Test-only reference kernels**: `apex.F90`, `wei05sc_ref.F90`,
     `stencils_ref.F90`, `integrals_ref.F90`, `fft9.F`, etc., linked only by
-    differential unit tests in `tests/`.
+    optional Fortran differential unit tests in `tests/`.
 - `data/igrf/igrf14coeffs.txt`: Official IAGA IGRF-14 spherical harmonic
   coefficients.
 - `tests/` (~21.7k lines of C++/H): GoogleTest unit, `np=16` MPI, and optional

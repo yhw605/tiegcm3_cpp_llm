@@ -5,9 +5,9 @@
 #include <stdexcept>
 
 #include "dynamo_efield.h"
-#include "esmf_regrid.h"
 #include "local_comm.h"
 #include "phase_timing.h"
+#include "regrid.h"
 
 namespace tiegcm {
 
@@ -58,7 +58,7 @@ std::expected<DynamoRegrid, std::string> MakeDynamoRegrid(
   map.geo_lat_deg.assign(geo_lat_deg.begin(), geo_lat_deg.end());
   map.mag_lon_deg.assign(mag_lon_deg.begin(), mag_lon_deg.end());
   map.mag_lat_deg.assign(mag_lat_deg.begin(), mag_lat_deg.end());
-  auto routes = OpenEsmfDynamoRoutes(
+  auto routes = OpenDynamoRoutes(
       nlon, nlat, map.nmlev, nmlon, nmlat, out_nlon, out_nlat, geo_lon_deg,
       geo_lat_deg, mag_lon_deg, mag_lat_deg, dest_lon_deg, dest_lat_deg);
   if (!routes) {
@@ -84,7 +84,7 @@ std::vector<double> PotentialToMagnetic(
   }
   std::vector<double> phim(static_cast<std::size_t>(map.nmlonp1) *
                            static_cast<std::size_t>(map.nmlat) * nmlev);
-  EsmfGeoToMag(*map.routes, nmlev, packed, phim);
+  GeoToMag(*map.routes, nmlev, packed, phim);
   return phim;
 }
 
@@ -99,8 +99,8 @@ void MagneticToModelLevelsInto(const DynamoRegrid& map, const DynamoRect rect,
   // Read the padded magnetic 3D field (with periodic column) directly, evaluate only
   // this rectangle's destination points, and extract only the needed levels:
   // avoids three passes of stripping the periodic column + full-domain apply + level slicing (doc 20 §6.100).
-  EsmfMagToGeoRectFromPadded(*map.routes, rect.i0, rect.i1, rect.j0, rect.j1,
-                             map.extra, nlev, mag3d, model);
+  MagToGeoRectFromPadded(*map.routes, rect.i0, rect.i1, rect.j0, rect.j1,
+                         map.extra, nlev, mag3d, model);
 }
 
 std::vector<double> MagneticToModelLevels(const DynamoRegrid& map,
@@ -135,8 +135,8 @@ std::expected<void, std::string> GeographicElectricFieldInto(
   // to full domain if unavailable). Downstream mag2geo only reads envelope rows
   // => bit-identical, zero extra communication. DynamoRect uses geographic destination
   // indices (1-based, excluding polar rows).
-  if (auto rows = EsmfMagToGeoRectSourceRows(*map.routes, rect.i0, rect.i1,
-                                             rect.j0, rect.j1);
+  if (auto rows = MagToGeoRectSourceRows(*map.routes, rect.i0, rect.i1, rect.j0,
+                                         rect.j1);
       rows.has_value()) {
     in.j_first = rows->first;
     in.j_last = rows->second;
@@ -159,8 +159,8 @@ std::expected<void, std::string> GeographicElectricFieldInto(
                            electric_scratch.elam3d.data(),
                            electric_scratch.emz3d.data()};
   double* dsts[3] = {out->ex.data(), out->ey.data(), out->ez.data()};
-  EsmfMagToGeoRectBatchFromPadded(*map.routes, rect.i0, rect.i1, rect.j0,
-                                  rect.j1, map.extra, nlev, 3, srcs, dsts);
+  MagToGeoRectBatchFromPadded(*map.routes, rect.i0, rect.i1, rect.j0, rect.j1,
+                              map.extra, nlev, 3, srcs, dsts);
   g_electric_probe.Mark(2);
   g_electric_probe.Mark(3);
   g_electric_probe.Finish();

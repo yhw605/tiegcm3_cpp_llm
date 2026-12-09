@@ -9,17 +9,17 @@
 
 namespace tiegcm {
 
-struct EsmfDynamoRoutes;
+struct DynamoRoutes;
 
-// Regridding for pefield / define_phim3d / prepare_phig3d: ESMF bilinear plus polar-ring average.
+// Regridding for pefield / define_phim3d / prepare_phig3d: spherical bilinear
+// interpolation plus polar-ring average.
 // The geographic source is a regular lon-lat grid (glon, glat, excluding periodic columns
 // and poles). The magnetic grid is curvilinear and includes the periodic column. Target
 // points for mag2geo are the caller-supplied model lon-lat rectangle (includes periodic
-// longitude in serial runs, excludes geographic poles; the route adds +/-90 deg rows
-// internally and discards them). Level packing matches dynamo_inputs: packed level 1 is
-// the base interface, and model level k sits at packed level extra+k.
+// longitude in serial runs, excludes geographic poles). Level packing matches dynamo_inputs:
+// packed level 1 is the base interface, and model level k sits at packed level extra+k.
 struct DynamoRegrid {
-  std::shared_ptr<EsmfDynamoRoutes> routes;
+  std::shared_ptr<DynamoRoutes> routes;
   int nlon = 0;
   int nlat = 0;
   int nlevp1 = 0;

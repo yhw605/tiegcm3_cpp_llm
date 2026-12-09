@@ -6,9 +6,9 @@
 #include <cstddef>
 #include <vector>
 
+#include "amie_fac.h"
 #include "apex.h"
 #include "conductivity.h"
-#include "amie_fac.h"
 #include "dyndiag.h"
 #include "field.h"
 #include "grid.h"
@@ -35,20 +35,20 @@ Profile MakeProfile() {
   Profile p;
   p.ntot = {4.0e13, 1.5e13, 6.5e12, 3.0e12, 1.5e12, 8.0e11, 4.5e11,
             2.6e11, 1.6e11, 1.0e11, 6.5e10, 4.2e10, 2.8e10};
-  p.o2 = {0.230, 0.200, 0.140, 0.090, 0.050, 0.030, 0.015, 0.008, 0.004, 0.002,
-          0.001, 0.0005, 0.0002};
-  p.o1 = {0.030, 0.070, 0.150, 0.280, 0.450, 0.600, 0.720, 0.800, 0.850, 0.870,
-          0.860, 0.830, 0.790};
-  p.he = {1e-4, 3e-4, 1e-3, 3e-3, 6e-3, 1.0e-2, 1.5e-2, 2.2e-2, 3.0e-2, 4.0e-2,
-          5.5e-2, 7.5e-2, 0.10};
+  p.o2 = {0.230, 0.200, 0.140, 0.090, 0.050,  0.030, 0.015,
+          0.008, 0.004, 0.002, 0.001, 0.0005, 0.0002};
+  p.o1 = {0.030, 0.070, 0.150, 0.280, 0.450, 0.600, 0.720,
+          0.800, 0.850, 0.870, 0.860, 0.830, 0.790};
+  p.he = {1e-4,   3e-4,   1e-3,   3e-3,   6e-3,   1.0e-2, 1.5e-2,
+          2.2e-2, 3.0e-2, 4.0e-2, 5.5e-2, 7.5e-2, 0.10};
   p.tn = {185, 200, 230, 300, 380, 470, 560, 640, 700, 750, 790, 820, 850};
   p.te = {200, 230, 280, 360, 480, 620, 760, 900, 1020, 1120, 1200, 1260, 1300};
-  p.op = {1e2, 1e3, 5e3, 2e4, 8e4, 1.5e5, 2.3e5, 2.9e5, 3.2e5, 3.0e5, 2.6e5,
-          2.1e5, 1.6e5};
-  p.o2p = {3e4, 8e4, 1.0e5, 8e4, 5e4, 3e4, 1.8e4, 1e4, 6e3, 3.5e3, 2e3, 1.2e3,
-           700};
-  p.nop = {5e4, 1.2e5, 1.0e5, 6e4, 3e4, 1.5e4, 8e3, 5e3, 3e3, 2e3, 1.2e3, 800,
-           500};
+  p.op = {1e2,   1e3,   5e3,   2e4,   8e4,   1.5e5, 2.3e5,
+          2.9e5, 3.2e5, 3.0e5, 2.6e5, 2.1e5, 1.6e5};
+  p.o2p = {3e4, 8e4, 1.0e5, 8e4, 5e4,   3e4, 1.8e4,
+           1e4, 6e3, 3.5e3, 2e3, 1.2e3, 700};
+  p.nop = {5e4, 1.2e5, 1.0e5, 6e4,   3e4, 1.5e4, 8e3,
+           5e3, 3e3,   2e3,   1.2e3, 800, 500};
   p.n2p = {1e3, 3e3, 4e3, 3e3, 2e3, 1e3, 600, 350, 200, 120, 70, 40, 25};
   p.nplus = {1, 5, 10, 30, 80, 200, 400, 700, 1000, 1300, 1600, 1900, 2100};
 
@@ -58,8 +58,8 @@ Profile MakeProfile() {
   p.ne.resize(kNlev);
   for (int k = 0; k < kNlev; ++k) {
     p.n2[k] = 1.0 - p.o2[k] - p.o1[k] - p.he[k];
-    const double mbar = 1.0 / (p.o2[k] / 32.0 + p.o1[k] / 16.0 +
-                               p.he[k] / 4.0 + p.n2[k] / 28.0);
+    const double mbar = 1.0 / (p.o2[k] / 32.0 + p.o1[k] / 16.0 + p.he[k] / 4.0 +
+                               p.n2[k] / 28.0);
     p.xnmbar[k] = p.ntot[k] * mbar;  // xnmbar = n_total * mbar
     p.ne[k] = p.op[k] + p.o2p[k] + p.nplus[k] + p.n2p[k] + p.nop[k];
   }
@@ -83,12 +83,12 @@ tiegcm::ConductivityInput BuildCondInput(const tiegcm::MagFieldDerived& m,
   in.nlon = nlon;
   in.colfac = 1.5;
   in.dipmin = tiegcm::DipminFromNlat(m.nlat);
-  std::vector<std::pair<const std::vector<double>*, std::vector<double>*>> map = {
-      {&p.tn, &in.tn},         {&p.xnmbar, &in.xnmbar}, {&p.o2, &in.o2},
-      {&p.o1, &in.o1},         {&p.he, &in.he},         {&p.n2, &in.n2},
-      {&p.ti, &in.ti},         {&p.te, &in.te},         {&p.o2p, &in.o2p},
-      {&p.op, &in.op},         {&p.nplus, &in.nplus},   {&p.n2p, &in.n2p},
-      {&p.nop, &in.nop}};
+  std::vector<std::pair<const std::vector<double>*, std::vector<double>*>> map =
+      {{&p.tn, &in.tn},  {&p.xnmbar, &in.xnmbar}, {&p.o2, &in.o2},
+       {&p.o1, &in.o1},  {&p.he, &in.he},         {&p.n2, &in.n2},
+       {&p.ti, &in.ti},  {&p.te, &in.te},         {&p.o2p, &in.o2p},
+       {&p.op, &in.op},  {&p.nplus, &in.nplus},   {&p.n2p, &in.n2p},
+       {&p.nop, &in.nop}};
   for (const auto& [src, dst] : map) Tile(*src, nlon, *dst);
 
   in.Etot.assign(static_cast<std::size_t>(kNlev) * nlon, 0.1);
@@ -128,13 +128,14 @@ struct ConductivityContext {
 
 const ConductivityContext& Context() {
   static const ConductivityContext ctx = [] {
-    tiegcm::ApexFortranBackend apex;
+    tiegcm::ApexCppBackend apex;
     const tiegcm::Grid grid = *tiegcm::testing::LoadOneDayGrid();
     const tiegcm::MagneticGrid mag = tiegcm::MagneticGrid::FromGrid(grid);
     const double date = 2002.0 + 81.0 / 366.0;
 
     ConductivityContext c;
-    c.geom = *tiegcm::SetupMagneticGeometry(date, grid, mag, apex, /*dynamo=*/1);
+    c.geom =
+        *tiegcm::SetupMagneticGeometry(date, grid, mag, apex, /*dynamo=*/1);
     c.magfield = tiegcm::DeriveMagField(c.geom);
     const Profile profile = MakeProfile();
     c.cond_input = BuildCondInput(c.magfield, profile, c.jrow, c.cols);
@@ -165,8 +166,8 @@ tiegcm::IonVelInput MakeIonvelInput(const tiegcm::MagneticGeometry& g, int jrow,
       in.ey[c] = 0.01 * (1.0 + k);
       in.ez[c] = 1.0e-3 * k;
     }
-  for (auto* v : {&in.rjac11, &in.rjac21, &in.rjac12, &in.rjac22, &in.xb, &in.yb,
-                  &in.zb, &in.bmod})
+  for (auto* v : {&in.rjac11, &in.rjac21, &in.rjac12, &in.rjac22, &in.xb,
+                  &in.yb, &in.zb, &in.bmod})
     v->resize(nlon);
   for (int c = 0; c < nlon; ++c) {
     const int i = cols[c];
@@ -254,8 +255,8 @@ TEST(ConductivityLamdas, DensityScalingIsExactlyLinear) {
   const tiegcm::ConductivityResult& r = ctx.cond_result;
   constexpr double f = 3.0;
   tiegcm::ConductivityInput scaled = ctx.cond_input;
-  for (auto* v : {&scaled.op, &scaled.o2p, &scaled.nplus, &scaled.n2p,
-                  &scaled.nop}) {
+  for (auto* v :
+       {&scaled.op, &scaled.o2p, &scaled.nplus, &scaled.n2p, &scaled.nop}) {
     for (double& x : *v) x *= f;
   }
   const tiegcm::ConductivityResult rs = tiegcm::LamdasColumn(scaled);
@@ -291,8 +292,7 @@ TEST(ConductivityLamdas, CollisionlessLimitVanishes) {
 
 TEST(ConductivityIonvel, ExBDriftIsPerpendicularToB) {
   const auto& ctx = Context();
-  const tiegcm::IonVelInput in =
-      MakeIonvelInput(ctx.geom, ctx.jrow, ctx.cols);
+  const tiegcm::IonVelInput in = MakeIonvelInput(ctx.geom, ctx.jrow, ctx.cols);
   const int nlon = in.nlon;
   const tiegcm::IonVelResult r = tiegcm::IonvelColumn(in);
   double perp = 0.0, vmax = 0.0;
@@ -308,7 +308,8 @@ TEST(ConductivityIonvel, ExBDriftIsPerpendicularToB) {
           r.ui[c] * in.yb[i] + r.vi[c] * in.xb[i] - r.wi[c] * in.zb[i];
       const double scale =
           (std::fabs(r.ui[c]) + std::fabs(r.vi[c]) + std::fabs(r.wi[c])) *
-              (std::fabs(in.xb[i]) + std::fabs(in.yb[i]) + std::fabs(in.zb[i])) +
+              (std::fabs(in.xb[i]) + std::fabs(in.yb[i]) +
+               std::fabs(in.zb[i])) +
           1e-30;
       perp = std::max(perp, std::fabs(dot) / scale);
       vmax = std::max(vmax, std::fabs(r.ui[c]));
@@ -323,8 +324,7 @@ TEST(ConductivityIonvel, ExBDriftIsPerpendicularToB) {
 // ExB drift is strictly linear in electric field: E -> 2E must yield v -> 2v.
 TEST(ConductivityIonvel, DriftIsLinearInElectricField) {
   const auto& ctx = Context();
-  const tiegcm::IonVelInput in =
-      MakeIonvelInput(ctx.geom, ctx.jrow, ctx.cols);
+  const tiegcm::IonVelInput in = MakeIonvelInput(ctx.geom, ctx.jrow, ctx.cols);
   const tiegcm::IonVelResult r = tiegcm::IonvelColumn(in);
   tiegcm::IonVelInput dbl = in;
   for (auto* v : {&dbl.ex, &dbl.ey, &dbl.ez})
@@ -333,12 +333,12 @@ TEST(ConductivityIonvel, DriftIsLinearInElectricField) {
   double linrel = 0.0;
   for (std::size_t c = 0; c < rd.ui.size(); ++c) {
     if (r.ui[c] != 0.0) {
-      linrel = std::max(linrel,
-                        std::fabs(rd.ui[c] - 2.0 * r.ui[c]) / std::fabs(r.ui[c]));
+      linrel = std::max(
+          linrel, std::fabs(rd.ui[c] - 2.0 * r.ui[c]) / std::fabs(r.ui[c]));
     }
     if (r.vi[c] != 0.0) {
-      linrel = std::max(linrel,
-                        std::fabs(rd.vi[c] - 2.0 * r.vi[c]) / std::fabs(r.vi[c]));
+      linrel = std::max(
+          linrel, std::fabs(rd.vi[c] - 2.0 * r.vi[c]) / std::fabs(r.vi[c]));
     }
   }
   EXPECT_LT(linrel, 1e-12) << "ExB 漂移对 E 非线性，相对残差 " << linrel;
@@ -354,7 +354,7 @@ TEST(ConductivityIonvel, ZeroFieldGivesZeroDrift) {
   const tiegcm::IonVelResult rz = tiegcm::IonvelColumn(zero);
   for (const double v : rz.ui) EXPECT_DOUBLE_EQ(v, 0.0) << "零电场时 ui 应为 0";
   for (const double v : rz.Etot)
-      EXPECT_DOUBLE_EQ(v, 0.0) << "零电场时 Etot 应为 0";
+    EXPECT_DOUBLE_EQ(v, 0.0) << "零电场时 Etot 应为 0";
 }
 
 // Per-latitude dyndiag kernel (AMIE configuration; not called when E=0). Three
@@ -432,8 +432,8 @@ TEST(DyndiagLatitude, HandComputedColumnsMatchFormulas) {
   out.fwindv_sec = &fwindv;
   out.famieu_sec = &famieu;
   out.famiev_sec = &famiev;
-  tiegcm::DyndiagLatitude(state, itp, itc, mag, 1, nlev, lon0, lon1, lat,
-                          qjitn, &out);
+  tiegcm::DyndiagLatitude(state, itp, itc, mag, 1, nlev, lon0, lon1, lat, qjitn,
+                          &out);
   // Col A: interior and top levels (expected values for extended fields also
   // verified by independent Python script runs/oneday/check_dyndiag_ext.py).
   for (int k = 1; k <= ncalc; ++k) {
@@ -519,8 +519,7 @@ TEST(ConductivityIonvel, GameraClampLimitsUiViToTwoKmPerSecond) {
     if (std::fabs(plain.ui[c]) <= 200000.0) {
       EXPECT_DOUBLE_EQ(clamped.ui[c], plain.ui[c]) << "未超也变了 @c=" << c;
     } else {
-      EXPECT_DOUBLE_EQ(clamped.ui[c],
-                       plain.ui[c] > 0 ? 200000.0 : -200000.0)
+      EXPECT_DOUBLE_EQ(clamped.ui[c], plain.ui[c] > 0 ? 200000.0 : -200000.0)
           << "超限钳位值不对 @c=" << c;
     }
   }

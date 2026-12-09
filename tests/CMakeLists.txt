@@ -102,65 +102,66 @@ tiegcm_add_gtest(tiegcm_test_deps
 
 tiegcm_add_gtest(tiegcm_test_numerics test_numerics.cc LIBS tiegcm::numerics)
 tiegcm_add_gtest(tiegcm_test_wind test_wind.cc LIBS tiegcm::dynamics)
-tiegcm_add_gtest(tiegcm_test_ringfilter test_ringfilter.cc
-  LIBS tiegcm::dynamics tiegcm::fortran_ringfilter)
-# divrg + swdot + filter_w. The full-ring filter is injected, which in single-rank
-# mode is RingFilterAllLatitudes itself, so this test does not require MPI;
-# parallel consistency is covered by test_global_lons and end-to-end np=1 vs
-# np=16 comparisons.
-tiegcm_add_gtest(tiegcm_test_swdot test_swdot.cc
-  LIBS tiegcm::dynamics tiegcm::fortran_divrg)
+if(TIEGCM_ENABLE_FORTRAN_REF)
+  tiegcm_add_gtest(tiegcm_test_ringfilter test_ringfilter.cc
+    LIBS tiegcm::dynamics tiegcm::fortran_ringfilter)
+  # divrg + swdot + filter_w. The full-ring filter is injected, which in single-rank
+  # mode is RingFilterAllLatitudes itself, so this test does not require MPI;
+  # parallel consistency is covered by test_global_lons and end-to-end np=1 vs
+  # np=16 comparisons.
+  tiegcm_add_gtest(tiegcm_test_swdot test_swdot.cc
+    LIBS tiegcm::dynamics tiegcm::fortran_divrg)
+endif()
 
 # Electrodynamics/numerical checks with no external data dependencies.
 tiegcm_add_gtest(tiegcm_test_heelis test_heelis.cc LIBS tiegcm::electrodynamics)
 tiegcm_add_gtest(tiegcm_test_potential test_potential.cc
   LIBS tiegcm::electrodynamics)
 
-# IGRF coefficient table: compares gb/gv rebuilt by C++ from official files
-# coefficient-by-coefficient against the output of the hardcoded table in
-# apex.F90::cofrm. Gate for IGRF generation updates (reference in cpp/fortran/cofrm_ref.F90).
-tiegcm_add_gtest(tiegcm_test_igrf test_igrf.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::fortran_cofrm tiegcm::test_apexbackend)
+if(TIEGCM_ENABLE_FORTRAN_REF)
+  # IGRF coefficient table: compares gb/gv rebuilt by C++ from official files
+  # coefficient-by-coefficient against the output of the hardcoded table in
+  # apex.F90::cofrm. Gate for IGRF generation updates (reference in cpp/fortran/cofrm_ref.F90).
+  tiegcm_add_gtest(tiegcm_test_igrf test_igrf.cc test_data.cc
+    LIBS tiegcm::electrodynamics tiegcm::fortran_cofrm tiegcm::test_apexbackend)
 
-# Electrodynamics tests using the shared test layer (one-day case grid / constants / NetCDF utilities).
-# test_apex only uses its coefficient file lookup (repo-pinned IGRF coefficients).
-# ApexFortranBackend (bind(C) transitional backend) lives here only: the
-# production library tiegcm_electrodynamics excludes it and does not link Fortran
-# apex. Test targets that use it link this library explicitly, keeping production
-# binaries Fortran-free.
-add_library(tiegcm_test_apexbackend STATIC apex_fortran_backend.cc)
-add_library(tiegcm::test_apexbackend ALIAS tiegcm_test_apexbackend)
-target_link_libraries(tiegcm_test_apexbackend PUBLIC tiegcm::electrodynamics
-  tiegcm::fortran_apex)
-target_compile_options(tiegcm_test_apexbackend PRIVATE -Wall -Wextra -Wpedantic)
+  # ApexFortranBackend (bind(C) transitional backend) lives here only: the
+  # production library tiegcm_electrodynamics excludes it and does not link Fortran
+  # apex. Test targets that use it link this library explicitly, keeping production
+  # binaries Fortran-free.
+  add_library(tiegcm_test_apexbackend STATIC apex_fortran_backend.cc)
+  add_library(tiegcm::test_apexbackend ALIAS tiegcm_test_apexbackend)
+  target_link_libraries(tiegcm_test_apexbackend PUBLIC tiegcm::electrodynamics
+    tiegcm::fortran_apex)
+  target_compile_options(tiegcm_test_apexbackend PRIVATE -Wall -Wextra -Wpedantic)
 
-# Same pattern for WeimerFortranBackend: production library no longer links
-# Fortran weimer; this test backend lives only in test_weimer (§7 wei05sc unlink).
+  add_library(tiegcm_test_weimerbackend STATIC weimer_fortran_backend.cc)
+  add_library(tiegcm::test_weimerbackend ALIAS tiegcm_test_weimerbackend)
+  target_link_libraries(tiegcm_test_weimerbackend PUBLIC tiegcm::electrodynamics
+    tiegcm::fortran_weimer)
+  target_compile_options(tiegcm_test_weimerbackend PRIVATE -Wall -Wextra -Wpedantic)
+
+  tiegcm_add_gtest(tiegcm_test_apex test_apex.cc test_data.cc
+    LIBS tiegcm::electrodynamics tiegcm::fortran_apex_unit
+    tiegcm::test_apexbackend)
+endif()
+
 # Mock HIDRA peer (live MPI coupling test only, never linked into production).
 add_executable(mock_hidra mock_hidra.cc)
 target_link_libraries(mock_hidra PRIVATE MPI::MPI_CXX)
 target_compile_options(mock_hidra PRIVATE -Wall -Wextra -Wpedantic)
 
-add_library(tiegcm_test_weimerbackend STATIC weimer_fortran_backend.cc)
-add_library(tiegcm::test_weimerbackend ALIAS tiegcm_test_weimerbackend)
-target_link_libraries(tiegcm_test_weimerbackend PUBLIC tiegcm::electrodynamics
-  tiegcm::fortran_weimer)
-target_compile_options(tiegcm_test_weimerbackend PRIVATE -Wall -Wextra -Wpedantic)
-
-tiegcm_add_gtest(tiegcm_test_apex test_apex.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::fortran_apex_unit
-  tiegcm::test_apexbackend)
 tiegcm_add_gtest(tiegcm_test_maggrid test_maggrid.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::test_apexbackend)
+  LIBS tiegcm::electrodynamics)
 tiegcm_add_gtest(tiegcm_test_maggeom test_maggeom.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::test_apexbackend)
+  LIBS tiegcm::electrodynamics)
 tiegcm_add_gtest(tiegcm_test_conductivity test_conductivity.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::test_apexbackend)
+  LIBS tiegcm::electrodynamics)
 # Per-latitude wiring of lamdas (ComputeIonDrag). Uses only the one-day magnetic
 # field and a narrow-band State without MPI: lamdas only loops lon0:lon1, lat0:lat1
 # and does not touch halos.
 tiegcm_add_gtest(tiegcm_test_ion_drag test_ion_drag.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::test_apexbackend ${TIEGCM_NETCDF})
+  LIBS tiegcm::electrodynamics ${TIEGCM_NETCDF})
 # qinite, elden, and comp_n2d (WP3-3 / WP4-1). Synthetic column + analytical
 # closed form, no source history or MPI needed: these subroutines only loop
 # lon0:lon1, lat0:lat1, and comp_n2d only writes sources/sinks into MinorSpeciesData;
@@ -214,25 +215,26 @@ tiegcm_add_gtest(tiegcm_test_major test_major.cc test_data.cc MAIN mpi_main.cc
 add_executable(tiegcm_bench_step bench_step.cc)
 target_link_libraries(tiegcm_bench_step PRIVATE MPI::MPI_CXX
                         tiegcm::driver tiegcm::composition tiegcm::io
-                        tiegcm::test_apexbackend ${TIEGCM_NETCDF})
+                        ${TIEGCM_NETCDF})
 target_compile_options(tiegcm_bench_step PRIVATE -Wall -Wextra -Wpedantic)
 # Arbitrary-rank-count benchmark for the dynamo chain (not in ctest):
 #   mpirun -np 16 ./cpp/build-o2/tests/tiegcm_bench_dynamo runs/oneday/tiegcm_1day_dynamo24h.json
 add_executable(tiegcm_bench_dynamo bench_dynamo.cc)
 target_link_libraries(tiegcm_bench_dynamo PRIVATE MPI::MPI_CXX
-                        tiegcm::driver tiegcm::io tiegcm::test_apexbackend
-                        ${TIEGCM_NETCDF})
+                        tiegcm::driver tiegcm::io ${TIEGCM_NETCDF})
 target_compile_options(tiegcm_bench_dynamo PRIVATE -Wall -Wextra -Wpedantic)
-tiegcm_add_gtest(tiegcm_test_weimer test_weimer.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::test_weimerbackend)
-tiegcm_add_gtest(tiegcm_test_stencils test_stencils.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::fortran_stencils)
-tiegcm_add_gtest(tiegcm_test_integrals test_integrals.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::fortran_integrals)
-tiegcm_add_gtest(tiegcm_test_efield test_efield.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::fortran_efield)
-tiegcm_add_gtest(tiegcm_test_pthreed test_pthreed.cc test_data.cc
-  LIBS tiegcm::electrodynamics tiegcm::fortran_efield)
+if(TIEGCM_ENABLE_FORTRAN_REF)
+  tiegcm_add_gtest(tiegcm_test_weimer test_weimer.cc test_data.cc
+    LIBS tiegcm::electrodynamics tiegcm::test_weimerbackend)
+  tiegcm_add_gtest(tiegcm_test_stencils test_stencils.cc test_data.cc
+    LIBS tiegcm::electrodynamics tiegcm::fortran_stencils)
+  tiegcm_add_gtest(tiegcm_test_integrals test_integrals.cc test_data.cc
+    LIBS tiegcm::electrodynamics tiegcm::fortran_integrals)
+  tiegcm_add_gtest(tiegcm_test_efield test_efield.cc test_data.cc
+    LIBS tiegcm::electrodynamics tiegcm::fortran_efield)
+  tiegcm_add_gtest(tiegcm_test_pthreed test_pthreed.cc test_data.cc
+    LIBS tiegcm::electrodynamics tiegcm::fortran_efield)
+endif()
 tiegcm_add_gtest(tiegcm_test_pdynamo test_pdynamo.cc test_data.cc
   LIBS tiegcm::electrodynamics)
 tiegcm_add_gtest(tiegcm_test_current test_current.cc
@@ -255,8 +257,10 @@ tiegcm_add_gtest(tiegcm_test_mage_oneway test_mage_oneway.cc
 tiegcm_add_gtest(tiegcm_test_mage_handshake test_mage_handshake.cc
   MAIN mpi_main.cc MPI_NP 3
   LIBS MPI::MPI_CXX tiegcm::parallel tiegcm::forcing)
-tiegcm_add_gtest(tiegcm_test_laplacian test_laplacian.cc
-  LIBS tiegcm::composition tiegcm::fortran_fft)
+if(TIEGCM_ENABLE_FORTRAN_REF)
+  tiegcm_add_gtest(tiegcm_test_laplacian test_laplacian.cc
+    LIBS tiegcm::composition tiegcm::fortran_fft)
+endif()
 tiegcm_add_gtest(tiegcm_test_driver test_driver.cc test_data.cc
   MAIN mpi_main.cc
   LIBS MPI::MPI_CXX tiegcm::driver)
@@ -295,8 +299,7 @@ tiegcm_add_gtest(tiegcm_test_day test_day.cc test_data.cc
        ${TIEGCM_JSONCPP})
 tiegcm_add_gtest(tiegcm_test_temperature test_temperature.cc test_data.cc
   MAIN mpi_main.cc MPI_NP 16
-  LIBS MPI::MPI_CXX tiegcm::driver tiegcm::io tiegcm::test_apexbackend
-  ${TIEGCM_NETCDF})
+  LIBS MPI::MPI_CXX tiegcm::driver tiegcm::io ${TIEGCM_NETCDF})
 
 # Diagnostic halo exchange. np=1 only verifies the guard is a no-op; actual data transfer only runs at np=16.
 tiegcm_add_gtest(tiegcm_test_diag_halo test_diag_halo.cc test_data.cc
@@ -317,4 +320,4 @@ tiegcm_add_gtest(tiegcm_test_global_lons test_global_lons.cc test_data.cc
 tiegcm_add_gtest(tiegcm_test_fortran_reference test_fortran_reference.cc test_data.cc
   MAIN mpi_main.cc MPI_NP 16 LABELS slow
   LIBS MPI::MPI_CXX tiegcm::driver tiegcm::io tiegcm::forcing
-  tiegcm::test_apexbackend ${TIEGCM_NETCDF})
+  ${TIEGCM_NETCDF})

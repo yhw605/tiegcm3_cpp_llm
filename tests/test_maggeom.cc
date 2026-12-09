@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include "apex.h"
@@ -22,28 +23,28 @@ constexpr double kFieldTolerance = 1e-12;
 constexpr double kRoundTripTolerance = 0.2;  // deg
 constexpr double kInterpTolerance = 1e-10;   // rad
 
-// Assemble dynamo=1 and dynamo=0 magnetic geometries once for sharing across tests (full apxparm assembly
-// is expensive, and ApexFortranBackend setup state is process-shared, so mall round-trips reuse the same instance).
+// Assemble dynamo=1 and dynamo=0 magnetic geometries once for sharing across tests (full apxparm
+// assembly is expensive, so mall round-trips reuse the same instance).
 struct GeometryContext {
-  tiegcm::ApexFortranBackend apex;
+  tiegcm::ApexCppBackend apex;
   tiegcm::MagneticGrid mag;
   tiegcm::MagneticGeometry dyn;
   tiegcm::MagneticGeometry nodyn;
 };
 
 GeometryContext& Ctx() {
-  static GeometryContext ctx = [] {
+  static auto ctx = [] {
+    auto c = std::make_unique<GeometryContext>();
     const tiegcm::Grid grid = *tiegcm::testing::LoadOneDayGrid();
-    GeometryContext c;
-    c.mag = tiegcm::MagneticGrid::FromGrid(grid);
+    c->mag = tiegcm::MagneticGrid::FromGrid(grid);
     const double date = 2002.0 + 81.0 / 366.0;
-    c.dyn = *tiegcm::SetupMagneticGeometry(date, grid, c.mag, c.apex,
-                                           /*dynamo=*/1);
-    c.nodyn = *tiegcm::SetupMagneticGeometry(date, grid, c.mag, c.apex,
-                                             /*dynamo=*/0);
+    c->dyn = *tiegcm::SetupMagneticGeometry(date, grid, c->mag, c->apex,
+                                            /*dynamo=*/1);
+    c->nodyn = *tiegcm::SetupMagneticGeometry(date, grid, c->mag, c->apex,
+                                              /*dynamo=*/0);
     return c;
   }();
-  return ctx;
+  return *ctx;
 }
 
 }  // namespace
@@ -116,8 +117,8 @@ TEST(MagneticGeometry, InteriorQuantitiesArePositiveAndNormalized) {
       if (!std::isfinite(g.be3arr[k]) || !(g.be3arr[k] > 0.0)) ++non_positive;
       be_min = std::min(be_min, g.be3arr[k]);
       be_max = std::max(be_max, g.be3arr[k]);
-      if (std::fabs(g.cslatm[k] * g.cslatm[k] + g.snlatm[k] * g.snlatm[k] - 1.0) >
-          kFieldTolerance) {
+      if (std::fabs(g.cslatm[k] * g.cslatm[k] + g.snlatm[k] * g.snlatm[k] -
+                    1.0) > kFieldTolerance) {
         ++not_normalized;
       }
     }
@@ -248,11 +249,12 @@ TEST(MagneticGeometry, ConsdynSwitchesWithDynamoFlag) {
   for (int j = 1; j <= ctx.dyn.nmlat - 2; ++j) {
     dyn_max = std::max(dyn_max, std::fabs(ctx.dyn.dt1dts[j]));
     nodyn_max = std::max(nodyn_max, std::fabs(ctx.nodyn.dt1dts[j]));
-    dt0_diff = std::max(dt0_diff,
-                        std::fabs(ctx.dyn.dt0dts[j] - ctx.nodyn.dt0dts[j]));
+    dt0_diff =
+        std::max(dt0_diff, std::fabs(ctx.dyn.dt0dts[j] - ctx.nodyn.dt0dts[j]));
   }
   EXPECT_DOUBLE_EQ(nodyn_max, 0.0) << "无发电机时 dt1dts 应恒为 0";
   EXPECT_GT(dyn_max, 0.0) << "有发电机时 dt1dts 内点应非零";
-  EXPECT_GE(std::fabs(ctx.dyn.dt1dts[eq]), 1.0) << "有发电机时赤道 dt1dts 应显著非零";
+  EXPECT_GE(std::fabs(ctx.dyn.dt1dts[eq]), 1.0)
+      << "有发电机时赤道 dt1dts 应显著非零";
   EXPECT_LT(dt0_diff, kFieldTolerance) << "dt0dts 应与 dynamo 标志无关";
 }

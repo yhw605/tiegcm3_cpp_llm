@@ -90,7 +90,8 @@ int main(int argc, char** argv) {
     MPI_Finalize();
     return 1;
   }
-  const tiegcm::DerivedConstants constants(input.grid, input.step_seconds, input.eddy_dif);
+  const tiegcm::DerivedConstants constants(input.grid, input.step_seconds,
+                                           input.eddy_dif);
   const double seconds = input.source.start.hour * 3600.0 +
                          input.source.start.minute * 60.0 +
                          input.source.start.second;
@@ -123,7 +124,7 @@ int main(int argc, char** argv) {
                          domain->Lon1(), domain->Lat0(), domain->Lat1(),
                          *magnetic, input.ionosphere.colfac, &state);
 
-  tiegcm::ApexFortranBackend apex;
+  tiegcm::ApexCppBackend apex;
   if (input.magnetic.has_value() && !input.magnetic->igrf_coeffs.empty()) {
     auto igrf = apex.UseIgrfFile(input.magnetic->igrf_coeffs);
     if (!igrf) {

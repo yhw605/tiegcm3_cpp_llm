@@ -23,7 +23,7 @@ namespace tiegcm::testing {
 // quantities used by lamdas are independent of the consdyn switch.
 inline std::expected<tiegcm::MagFieldDerived, std::string> OneDayMagField(
     const tiegcm::Grid& grid, const double date = 2002.0 + 81.0 / 366.0) {
-  tiegcm::ApexFortranBackend apex;
+  tiegcm::ApexCppBackend apex;
   const tiegcm::MagneticGrid mgrid = tiegcm::MagneticGrid::FromGrid(grid);
   auto geom =
       tiegcm::SetupMagneticGeometry(date, grid, mgrid, apex, /*dynamo=*/0);

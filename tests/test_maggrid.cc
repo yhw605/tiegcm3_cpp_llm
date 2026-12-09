@@ -44,8 +44,8 @@ TEST_F(MagneticGridTest, YlatmMonotonicAndAntisymmetric) {
   }
   double antisym = 0.0;
   for (int j = 0; j < mag_.nmlat; ++j) {
-    antisym = std::max(antisym,
-                       std::fabs(mag_.ylatm[mag_.nmlat - 1 - j] + mag_.ylatm[j]));
+    antisym = std::max(
+        antisym, std::fabs(mag_.ylatm[mag_.nmlat - 1 - j] + mag_.ylatm[j]));
   }
   EXPECT_LT(antisym, kAngleTolerance) << "ylatm 南北反对称差过大";
 }
@@ -76,8 +76,8 @@ TEST_F(MagneticGridTest, Rcos0sIsSymmetricAndSubunitary) {
     ASSERT_GE(mag_.rcos0s[j], 0.0);
     ASSERT_LE(mag_.rcos0s[j], 1.0 + kAngleTolerance) << "rcos0s 越界，j=" << j;
     rc_min = std::min(rc_min, mag_.rcos0s[j]);
-    rc_sym = std::max(rc_sym,
-                      std::fabs(mag_.rcos0s[mag_.nmlat - 1 - j] - mag_.rcos0s[j]));
+    rc_sym = std::max(
+        rc_sym, std::fabs(mag_.rcos0s[mag_.nmlat - 1 - j] - mag_.rcos0s[j]));
   }
   EXPECT_GT(rc_min, 0.7) << "rcos0s 最小值应约 0.813";
   EXPECT_LT(rc_min, 0.95);
@@ -86,14 +86,13 @@ TEST_F(MagneticGridTest, Rcos0sIsSymmetricAndSubunitary) {
 
 // sunloc: 2002 day 81 (near vernal equinox) 0 UT; subsolar lat should be near 0, lon near +-180.
 TEST(ApexSunloc, NearEquinoxSubsolarAndDipoleLongitude) {
-  tiegcm::ApexFortranBackend apex;
+  tiegcm::ApexCppBackend apex;
   const tiegcm::SunLocation sun = apex.Sunloc(2002, 81, 0.0);
 
   ASSERT_TRUE(std::isfinite(sun.subsol_lat_deg));
   EXPECT_LE(std::fabs(sun.subsol_lat_deg), 2.5) << "春分日下点纬度应近 0";
   ASSERT_TRUE(std::isfinite(sun.subsol_lon_deg));
-  EXPECT_GE(std::fabs(sun.subsol_lon_deg), 170.0)
-      << "0 UT 日下点经度应近 ±180";
+  EXPECT_GE(std::fabs(sun.subsol_lon_deg), 170.0) << "0 UT 日下点经度应近 ±180";
 
   ASSERT_TRUE(std::isfinite(sun.dipole_lon_deg));
   EXPECT_GE(sun.dipole_lon_deg, -180.0);
@@ -113,7 +112,7 @@ TEST(HeelisOnRealGrid, PotentialHasKilovoltRange) {
   ASSERT_TRUE(grid.has_value()) << grid.error();
   const tiegcm::MagneticGrid m = tiegcm::MagneticGrid::FromGrid(*grid);
 
-  tiegcm::ApexFortranBackend apex;
+  tiegcm::ApexCppBackend apex;
   const tiegcm::SunLocation sun = apex.Sunloc(2002, 81, 0.0);
   const double sunlon = sun.dipole_lon_deg / kRtd;
   const tiegcm::HeelisParams p =
@@ -130,7 +129,8 @@ TEST(HeelisOnRealGrid, PotentialHasKilovoltRange) {
     vmax = std::max(vmax, v);
   }
   EXPECT_GT(vmax - vmin, 5000.0);
-  EXPECT_LT(vmax - vmin, 1.0e5) << "峰谷差 " << vmax - vmin << " V 不在 kV 量级";
+  EXPECT_LT(vmax - vmin, 1.0e5)
+      << "峰谷差 " << vmax - vmin << " V 不在 kV 量级";
 }
 
 }  // namespace

@@ -11,11 +11,10 @@
 ### 工具链与依赖库
 
 * C++23 编译器（已在 conda 环境 `cpp23` 的 GCC 下验证）
-* Fortran 编译器（`gfortran`，用于生产链接的 `fortran/esmf_single.F90` 及测试对拍参考库）
 * CMake >= 3.30、Ninja
 * OpenMPI（需支持 MPI-IO）、并行 NetCDF-C
-* ESMF（`esmf.mod` 与 `libesmf_fullylinked`）
 * Eigen3、Intel MKL（LP64 sequential + OpenMPI）、FFTW3、JsonCpp、GoogleTest
+* 可选：Fortran 编译器（`gfortran`），仅在开启 `-DTIEGCM_ENABLE_FORTRAN_REF=ON` 运行 Fortran 参考核差异对拍时需要
 
 > 注：`CMakeLists.txt` 在 `RelWithDebInfo` 下默认启用 `-mavx2 -mno-fma -fno-math-errno` 与 `-flto=auto`。若目标机器不支持 AVX2，请移除 `-mavx2`。
 

@@ -16,8 +16,8 @@
 #include "apex.h"
 #include "constants.h"
 #include "domain.h"
-#include "dynamo_driver.h"
 #include "dynamics_step.h"
+#include "dynamo_driver.h"
 #include "elden.h"
 #include "global_filter.h"
 #include "input.h"
@@ -85,7 +85,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  const tiegcm::DerivedConstants constants(input.grid, input.step_seconds, input.eddy_dif);
+  const tiegcm::DerivedConstants constants(input.grid, input.step_seconds,
+                                           input.eddy_dif);
   const double seconds = input.source.start.hour * 3600.0 +
                          input.source.start.minute * 60.0 +
                          input.source.start.second;
@@ -137,21 +138,22 @@ int main(int argc, char** argv) {
   // per step. With fixed state, repeated calls measure steady-state cost for the same input; the
   // first call also populates static 2D caches, so time it separately while the steady-state value
   // (remaining kReps calls) gives the true per-step cost.
-  tiegcm::ApexFortranBackend apex;
+  tiegcm::ApexCppBackend apex;
   if (input.magnetic.has_value() && !input.magnetic->igrf_coeffs.empty()) {
     auto igrf = apex.UseIgrfFile(input.magnetic->igrf_coeffs);
     if (!igrf) return fail(igrf.error().c_str());
   }
   tiegcm::MagneticGrid mgrid = tiegcm::MagneticGrid::FromGrid(input.grid);
-  const double date = input.calendar.start_year + input.source.start.day / 366.0;
+  const double date =
+      input.calendar.start_year + input.source.start.day / 366.0;
   auto geometry =
       tiegcm::SetupMagneticGeometry(date, input.grid, mgrid, apex, 1);
   if (!geometry) return fail(geometry.error().c_str());
   auto session =
       tiegcm::OpenDynamo(input.grid, *domain, *geometry, mgrid, state);
   if (!session) return fail(session.error().c_str());
-  const tiegcm::SunLocation sun = apex.Sunloc(
-      input.calendar.start_year, input.source.start.day, seconds);
+  const tiegcm::SunLocation sun =
+      apex.Sunloc(input.calendar.start_year, input.source.start.day, seconds);
   tiegcm::DynamoForcing dynamo_forcing;
   dynamo_forcing.ctpoten = input.forcing.ctpoten;
   dynamo_forcing.by_imf = 0.0;

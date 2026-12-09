@@ -11,11 +11,11 @@ This guide covers building, running, testing, and configuring `tiegcm_cpp` from 
 ### Required Toolchain & Libraries
 
 - C++23 compiler (tested with GCC in conda environment `cpp23`)
-- Fortran compiler (`gfortran`, used by `fortran/esmf_single.F90` and test-only reference targets)
 - CMake >= 3.30, Ninja
 - OpenMPI (or MPI with MPI-IO support), NetCDF-C (parallel MPI-IO)
-- ESMF (`esmf.mod` and `libesmf_fullylinked`)
 - Eigen3, Intel MKL (LP64 sequential + OpenMPI), FFTW3, JsonCpp, GoogleTest
+- Optional: Fortran compiler (`gfortran`), needed only when enabling Fortran
+  reference differential tests via `-DTIEGCM_ENABLE_FORTRAN_REF=ON`
 
 > Note: `CMakeLists.txt` adds `-mavx2 -mno-fma -fno-math-errno` and `-flto=auto` when `CMAKE_BUILD_TYPE=RelWithDebInfo`. Remove `-mavx2` on hosts without AVX2.
 

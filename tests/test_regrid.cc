@@ -119,12 +119,16 @@ TEST(Regrid, OutsideEdgeRowMixesRingAverageWithTheLocalLongitude) {
   const auto slat = RegularCoords(lon, lat, false);
   const std::vector<double> field = {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3};
   const std::vector<double> dlon = {90};
-  const std::vector<double> dlat = {60};  // Overshoots 45 deg by 1/3 of the half-cell to the pole
+  const std::vector<double> dlat = {
+      60};  // Overshoots 45 deg by 1/3 of the half-cell to the pole
   const auto map = tiegcm::BuildBilinearMap(4, 3, slon, slat, dlon, dlat);
   EXPECT_EQ(map.pole_row[0], 2);
   EXPECT_NEAR(map.i0[0], 1, 1e-9);
-  EXPECT_NEAR(map.fx[0], 0.0, 1e-8);  // Target longitude coincides with the cell's west node
-  EXPECT_NEAR(map.fy[0], 1.0, 1e-8);  // Bilinear half takes the outermost latitude circle itself
+  EXPECT_NEAR(map.fx[0], 0.0,
+              1e-8);  // Target longitude coincides with the cell's west node
+  EXPECT_NEAR(
+      map.fy[0], 1.0,
+      1e-8);  // Bilinear half takes the outermost latitude circle itself
   std::vector<double> out(1);
   tiegcm::ApplyRegrid(map, 1, field, out);
   // Ring average = (0+1+2+3)/4 = 1.5; interpolated part = node (lon 90, lat 45) = 1.
@@ -136,84 +140,34 @@ TEST(Regrid, OutsideEdgeRowMixesRingAverageWithTheLocalLongitude) {
   EXPECT_LT(map.ring_w[0], 0.342);
 }
 
-TEST(Regrid, AttachedEsmfWeightsReproduceTheSameValues) {
-  // Production weights are inverted from the ESMF route. Here we feed **our own** analytic result as the "route" into
-  // the same inversion pipeline, verifying the algebra and both column-index encodings: after inversion and apply, any source field
-  // must match the analytic weights (to rounding error), while pole-ring-average points still take the analytic path.
+TEST(Regrid, SeamCellAndOpenDynamoRoutesReproduceBilinearAndEnvelope) {
   const std::vector<double> lon = {-180, -120, -60, 0, 60, 120};
   const std::vector<double> lat = {-60, -20, 20, 60};
   const auto slon = RegularCoords(lon, lat, true);
   const auto slat = RegularCoords(lon, lat, false);
-  // Three target points: an interior point, a seam cell (i0 is the eastmost column, east neighbor wraps to column 0), and beyond the pole.
+  // Target points: interior, seam cell (i0=5 wraps east neighbor to 0), and beyond pole.
   const std::vector<double> dlon = {-90.0, 150.0, 30.0};
   const std::vector<double> dlat = {-30.0, 10.0, 75.0};
-  tiegcm::RegridMap map =
+  const tiegcm::RegridMap map =
       tiegcm::BuildBilinearMap(6, 4, slon, slat, dlon, dlat);
-  ASSERT_EQ(map.pole_row[2], 3);  // 75N is beyond the northmost node 60
+  EXPECT_EQ(map.i0[1], 5);
+  EXPECT_NEAR(map.fx[1], 0.5, 1e-12);
+  EXPECT_EQ(map.pole_row[2], 3);
 
-  const std::size_t npts = lon.size() * lat.size();
-  auto moment = [&](int kind) {
-    std::vector<double> f(npts, 0.0), m(dlon.size(), 0.0);
-    for (std::size_t q = 0; q < npts; ++q) {
-      const int j = static_cast<int>(q / lon.size());
-      const int i = static_cast<int>(q % lon.size());
-      switch (kind) {
-        case 0:
-          f[q] = 1.0;
-          break;
-        case 1:
-          f[q] = double(i);
-          break;
-        case 2:
-          f[q] = double(j);
-          break;
-        case 3:
-          f[q] = double(i) * j;
-          break;
-        case 4:
-          f[q] = double((i + 1) % 6);
-          break;
-        case 5:
-          f[q] = double((i + 1) % 6) * j;
-          break;
-        case 6:
-          f[q] = double(j) * j;
-          break;
-        case 7:
-          f[q] = double(i) * i;
-          break;
-        case 8:
-          f[q] = double((i + 1) % 6) * ((i + 1) % 6);
-          break;
-      }
-    }
-    tiegcm::ApplyRegrid(map, 1, f, m);
-    return m;
-  };
-  const std::vector<double> m1 = moment(0), mia = moment(1), mj = moment(2),
-                            mxa = moment(3), mib = moment(4), mxb = moment(5),
-                            mj2 = moment(6), mc2a = moment(7), mc2b = moment(8);
-  const int n_ok = tiegcm::AttachEsmfWeights(
-      &map, tiegcm::WeightMoments{m1, mia, mib, mj, mxa, mxb, mj2, mc2a, mc2b});
-  // The seam cell must also invert cleanly—the two column-index encodings exist specifically for it.
-  EXPECT_EQ(n_ok, 2);
-  EXPECT_TRUE(std::isfinite(map.esmf_w[0][0]));
-  EXPECT_TRUE(std::isfinite(map.esmf_w[1][0]));
-  EXPECT_TRUE(std::isnan(map.esmf_w[2][0]));
-
-  std::vector<double> src(npts), before(dlon.size()), after(dlon.size());
-  for (std::size_t q = 0; q < npts; ++q) {
-    src[q] = std::sin(0.37 * double(q)) + 0.2 * double(q % 7);
-  }
-  tiegcm::ApplyRegrid(map, 1, src, after);
-  const tiegcm::RegridMap analytic =
-      tiegcm::BuildBilinearMap(6, 4, slon, slat, dlon, dlat);
-  tiegcm::ApplyRegrid(analytic, 1, src, before);
-  // Inverted weights and analytic weights produce the same value (the analytic map itself weights those four cells).
-  for (std::size_t q = 0; q < dlon.size(); ++q) {
-    EXPECT_NEAR(after[q], before[q], 1e-12 * (1.0 + std::fabs(before[q])))
-        << "q=" << q;
-  }
+  // Also test curvilinear locator near a pole-straddling cell and OpenDynamoRoutes.
+  const std::vector<double> m_lon = {-135, -45,  45,   135, -135, -135, -45, 45,
+                                     135,  -135, -135, -45, 45,   135,  -135};
+  const std::vector<double> m_lat = {70, 70, 70, 70, 70, 80, 80, 80,
+                                     80, 80, 89, 89, 89, 89, 89};
+  const std::vector<double> geo_dst_lon = RegularCoords(lon, lat, true);
+  const std::vector<double> geo_dst_lat = RegularCoords(lon, lat, false);
+  auto routes = tiegcm::OpenDynamoRoutes(6, 4, 2, 4, 3, 6, 4, lon, lat, m_lon,
+                                         m_lat, geo_dst_lon, geo_dst_lat);
+  ASSERT_TRUE(routes.has_value()) << routes.error();
+  const auto rows = tiegcm::MagToGeoRectSourceRows(**routes, 2, 4, 1, 3);
+  ASSERT_TRUE(rows.has_value());
+  EXPECT_GE(rows->first, 1);
+  EXPECT_LE(rows->second, 3);
 }
 
 TEST(Regrid, CurvilinearCellRecoversTheBilinearParameter) {

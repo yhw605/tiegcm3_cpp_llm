@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 namespace tiegcm {
@@ -68,12 +69,6 @@ void SurfaceParams(const std::array<double, 3>& c00,
   }
   *s = ss;
   *t = tt;
-}
-
-double Wrap180(double d) {
-  while (d > 180.0) d -= 360.0;
-  while (d <= -180.0) d += 360.0;
-  return d;
 }
 
 bool IsRegular(int nlon, int nlat, std::span<const double> lon,
@@ -193,90 +188,238 @@ auto vec = [](const double lon_deg, const double lat_deg) {
   return Unit3(lon_deg, lat_deg);
 };
 
-bool NewtonCell(double lon_sw, double lat_sw, double lon_se, double lat_se,
-                double lon_ne, double lat_ne, double lon_nw, double lat_nw,
-                double lon_p, double lat_p, double* s, double* t) {
-  const double x_se = Wrap180(lon_se - lon_sw);
-  const double x_nw = Wrap180(lon_nw - lon_sw);
-  const double x_ne = Wrap180(lon_ne - lon_sw);
-  const double x_p = Wrap180(lon_p - lon_sw);
-  const double y_sw = lat_sw;
-  const double bx = x_se;
-  const double by = lat_se - y_sw;
-  const double cx = x_nw;
-  const double cy = lat_nw - y_sw;
-  const double dx = x_ne - x_se - x_nw;
-  const double dy = lat_ne - lat_se - lat_nw + y_sw;
-  const double px = x_p;
-  const double py = lat_p - y_sw;
+// Solve spherical bilinear parameters (s, t) inside quad (c00, c10, c11, c01)
+// for destination unit vector dd, using an orthonormal tangent basis (e1, e2)
+// orthogonal to dd. Checks same hemisphere and residual <= 1e-8, permitting
+// [-0.05, 1.05] slight overshoot on curved/concave boundary quads.
+bool SolveSphereCell(const std::array<double, 3>& c00,
+                     const std::array<double, 3>& c10,
+                     const std::array<double, 3>& c11,
+                     const std::array<double, 3>& c01,
+                     const std::array<double, 3>& dd, double* s_out,
+                     double* t_out, double* overshoot_out) {
+  const std::array<double, 3> up = std::fabs(dd[2]) < 0.9
+                                       ? std::array<double, 3>{0.0, 0.0, 1.0}
+                                       : std::array<double, 3>{1.0, 0.0, 0.0};
+  std::array<double, 3> e1 = {up[1] * dd[2] - up[2] * dd[1],
+                              up[2] * dd[0] - up[0] * dd[2],
+                              up[0] * dd[1] - up[1] * dd[0]};
+  const double n1 = std::sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+  if (!(n1 > 0.0)) return false;
+  e1[0] /= n1;
+  e1[1] /= n1;
+  e1[2] /= n1;
+  const std::array<double, 3> e2 = {dd[1] * e1[2] - dd[2] * e1[1],
+                                    dd[2] * e1[0] - dd[0] * e1[2],
+                                    dd[0] * e1[1] - dd[1] * e1[0]};
+  auto dot = [](const std::array<double, 3>& a,
+                const std::array<double, 3>& b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  };
+
   double ss = 0.5;
   double tt = 0.5;
-  for (int iter = 0; iter < 8; ++iter) {
-    const double rx = bx * ss + cx * tt + dx * ss * tt - px;
-    const double ry = by * ss + cy * tt + dy * ss * tt - py;
-    const double jsx = bx + dx * tt;
-    const double jsy = by + dy * tt;
-    const double jtx = cx + dx * ss;
-    const double jty = cy + dy * ss;
-    const double det = jsx * jty - jsy * jtx;
-    if (std::fabs(det) < 1e-14) return false;
-    ss -= (rx * jty - ry * jtx) / det;
-    tt -= (jsx * ry - jsy * rx) / det;
+  for (int iter = 0; iter < 10; ++iter) {
+    std::array<double, 3> p{}, ds{}, dt{};
+    for (int q = 0; q < 3; ++q) {
+      p[q] = (1.0 - ss) * (1.0 - tt) * c00[q] + ss * (1.0 - tt) * c10[q] +
+             ss * tt * c11[q] + (1.0 - ss) * tt * c01[q];
+      ds[q] = -(1.0 - tt) * c00[q] + (1.0 - tt) * c10[q] + tt * c11[q] -
+              tt * c01[q];
+      dt[q] = -(1.0 - ss) * c00[q] - ss * c10[q] + ss * c11[q] +
+              (1.0 - ss) * c01[q];
+    }
+    const double f1 = dot(p, e1);
+    const double f2 = dot(p, e2);
+    const double j11 = dot(ds, e1), j12 = dot(dt, e1);
+    const double j21 = dot(ds, e2), j22 = dot(dt, e2);
+    const double det = j11 * j22 - j12 * j21;
+    if (std::fabs(det) < 1e-18) return false;
+    const double dss = -(f1 * j22 - f2 * j12) / det;
+    const double dtt = -(j11 * f2 - j21 * f1) / det;
+    ss += dss;
+    tt += dtt;
+    if (!std::isfinite(ss) || !std::isfinite(tt)) return false;
+    if (std::fabs(dss) < 1e-13 && std::fabs(dtt) < 1e-13) break;
   }
-  const double rx = bx * ss + cx * tt + dx * ss * tt - px;
-  const double ry = by * ss + cy * tt + dy * ss * tt - py;
-  if (std::hypot(rx, ry) > 1e-4) return false;
-  if (ss < -1e-6 || ss > 1.0 + 1e-6 || tt < -1e-6 || tt > 1.0 + 1e-6) {
-    return false;
+  std::array<double, 3> p{};
+  for (int q = 0; q < 3; ++q) {
+    p[q] = (1.0 - ss) * (1.0 - tt) * c00[q] + ss * (1.0 - tt) * c10[q] +
+           ss * tt * c11[q] + (1.0 - ss) * tt * c01[q];
   }
-  *s = std::clamp(ss, 0.0, 1.0);
-  *t = std::clamp(tt, 0.0, 1.0);
+  if (!(dot(p, dd) > 0.5)) return false;
+  if (std::hypot(dot(p, e1), dot(p, e2)) > 1e-8) return false;
+  if (ss < -0.05 || ss > 1.05 || tt < -0.05 || tt > 1.05) return false;
+  *s_out = ss;
+  *t_out = tt;
+  *overshoot_out = std::max({0.0, -ss, ss - 1.0, -tt, tt - 1.0});
   return true;
 }
 
-void LocateCurvilinear(int nlon, int nlat, std::span<const double> lon,
-                       std::span<const double> lat, double x, double y, int* i0,
-                       int* j0, double* fx, double* fy, int* pole_row,
-                       double* ring_w) {
-  auto at = [nlon](int i, int j) { return j * nlon + i; };
-  *pole_row = -1;
-  *ring_w = 0.0;
-  for (int j = 0; j < nlat - 1; ++j) {
+class CurvilinearLocator {
+ public:
+  CurvilinearLocator(int nlon, int nlat, std::span<const double> lon,
+                     std::span<const double> lat)
+      : nlon_(nlon), nlat_(nlat) {
+    const std::size_t npts = static_cast<std::size_t>(nlon) * nlat;
+    src_u_.resize(npts);
+    for (std::size_t q = 0; q < npts; ++q) {
+      src_u_[q] = Unit3(lon[q], lat[q]);
+    }
     for (int i = 0; i < nlon; ++i) {
-      const int ie = (i + 1) % nlon;
-      double s = 0.0;
-      double t = 0.0;
-      if (!NewtonCell(lon[at(i, j)], lat[at(i, j)], lon[at(ie, j)],
-                      lat[at(ie, j)], lon[at(ie, j + 1)], lat[at(ie, j + 1)],
-                      lon[at(i, j + 1)], lat[at(i, j + 1)], x, y, &s, &t)) {
-        continue;
+      south_lat_ += lat[static_cast<std::size_t>(i)];
+      north_lat_ += lat[static_cast<std::size_t>(nlat - 1) * nlon + i];
+    }
+    south_lat_ /= nlon;
+    north_lat_ /= nlon;
+
+    cells_.resize(static_cast<std::size_t>(nlon) * (nlat - 1));
+    buckets_.resize(kNLonBins * kNLatBins);
+    for (int j = 0; j < nlat - 1; ++j) {
+      for (int i = 0; i < nlon; ++i) {
+        const int ie = (i + 1) % nlon;
+        const auto& p00 = src_u_[static_cast<std::size_t>(j) * nlon + i];
+        const auto& p10 = src_u_[static_cast<std::size_t>(j) * nlon + ie];
+        const auto& p11 = src_u_[static_cast<std::size_t>(j + 1) * nlon + ie];
+        const auto& p01 = src_u_[static_cast<std::size_t>(j + 1) * nlon + i];
+        std::array<double, 3> c = {p00[0] + p10[0] + p11[0] + p01[0],
+                                   p00[1] + p10[1] + p11[1] + p01[1],
+                                   p00[2] + p10[2] + p11[2] + p01[2]};
+        const double cn = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+        const int cid = j * nlon + i;
+        if (!(cn > 1e-12)) {
+          cells_[cid] = {{1.0, 0.0, 0.0}, -1.0};
+          for (auto& b : buckets_) b.push_back(cid);
+          continue;
+        }
+        c[0] /= cn;
+        c[1] /= cn;
+        c[2] /= cn;
+        double min_dot = 1.0;
+        for (const auto& p : {p00, p10, p11, p01}) {
+          min_dot = std::min(min_dot, c[0] * p[0] + c[1] * p[1] + c[2] * p[2]);
+        }
+        const double ang = std::acos(std::clamp(min_dot, -1.0, 1.0));
+        const double cap_ang =
+            std::min(3.14159265358979323846, ang * 1.4 + 0.02);
+        cells_[cid] = {c, std::cos(cap_ang)};
+
+        const double clat = std::asin(std::clamp(c[2], -1.0, 1.0)) / kRad;
+        const double clon = std::atan2(c[1], c[0]) / kRad;
+        const double dlat = cap_ang / kRad;
+        const int jb0 = LatBin(clat - dlat);
+        const int jb1 = LatBin(clat + dlat);
+        if (clat - dlat <= -85.0 || clat + dlat >= 85.0) {
+          for (int jb = jb0; jb <= jb1; ++jb) {
+            for (int ib = 0; ib < kNLonBins; ++ib) {
+              buckets_[jb * kNLonBins + ib].push_back(cid);
+            }
+          }
+        } else {
+          const double dlon = std::min(
+              180.0,
+              dlat / std::max(0.05, std::cos((std::fabs(clat) + dlat) * kRad)));
+          const int ib0 =
+              static_cast<int>(std::floor((clon - dlon + 180.0) / 5.0));
+          const int ib1 =
+              static_cast<int>(std::floor((clon + dlon + 180.0) / 5.0));
+          for (int jb = jb0; jb <= jb1; ++jb) {
+            for (int ib = ib0; ib <= ib1; ++ib) {
+              const int iw = ((ib % kNLonBins) + kNLonBins) % kNLonBins;
+              buckets_[jb * kNLonBins + iw].push_back(cid);
+            }
+          }
+        }
       }
-      *i0 = i;
-      *j0 = j;
-      *fx = s;
-      *fy = t;
-      // Once the cell is chosen, re-parameterize on ESMF's surface (planar NewtonCell is only for cell search).
-      SurfaceParams(vec(lon[at(i, j)], lat[at(i, j)]),
-                    vec(lon[at(ie, j)], lat[at(ie, j)]),
-                    vec(lon[at(ie, j + 1)], lat[at(ie, j + 1)]),
-                    vec(lon[at(i, j + 1)], lat[at(i, j + 1)]), vec(x, y), fx,
-                    fy);
-      return;
     }
   }
-  double south = 0.0;
-  double north = 0.0;
-  for (int i = 0; i < nlon; ++i) {
-    south += lat[at(i, 0)];
-    north += lat[at(i, nlat - 1)];
+
+  void Locate(double x, double y, int* i0, int* j0, double* fx, double* fy,
+              int* pole_row, double* ring_w) const {
+    *pole_row = -1;
+    *ring_w = 0.0;
+    const auto dd = Unit3(x, y);
+    double best_ov = 1e9;
+    double best_s = 0.0;
+    double best_t = 0.0;
+    int best_cid = -1;
+
+    auto try_cell = [&](int cid) -> bool {
+      const auto& ci = cells_[cid];
+      if (ci.center[0] * dd[0] + ci.center[1] * dd[1] + ci.center[2] * dd[2] <
+          ci.cos_radius) {
+        return false;
+      }
+      const int j = cid / nlon_;
+      const int i = cid % nlon_;
+      const int ie = (i + 1) % nlon_;
+      double s = 0.0;
+      double t = 0.0;
+      double ov = 0.0;
+      if (SolveSphereCell(src_u_[static_cast<std::size_t>(j) * nlon_ + i],
+                          src_u_[static_cast<std::size_t>(j) * nlon_ + ie],
+                          src_u_[static_cast<std::size_t>(j + 1) * nlon_ + ie],
+                          src_u_[static_cast<std::size_t>(j + 1) * nlon_ + i],
+                          dd, &s, &t, &ov)) {
+        if (ov < best_ov) {
+          best_ov = ov;
+          best_s = s;
+          best_t = t;
+          best_cid = cid;
+          if (ov == 0.0) return true;
+        }
+      }
+      return false;
+    };
+
+    const int jb = LatBin(y);
+    const int ib = LonBin(x);
+    for (int cid : buckets_[jb * kNLonBins + ib]) {
+      if (try_cell(cid)) break;
+    }
+    if (best_cid < 0) {
+      for (int cid = 0; cid < static_cast<int>(cells_.size()); ++cid) {
+        if (try_cell(cid)) break;
+      }
+    }
+    if (best_cid >= 0) {
+      *i0 = best_cid % nlon_;
+      *j0 = best_cid / nlon_;
+      *fx = best_s;
+      *fy = best_t;
+      return;
+    }
+    *pole_row = (std::fabs(y - south_lat_) <= std::fabs(y - north_lat_))
+                    ? 0
+                    : nlat_ - 1;
+    *ring_w = 1.0;
   }
-  south /= nlon;
-  north /= nlon;
-  *pole_row = (std::fabs(y - south) <= std::fabs(y - north)) ? 0 : nlat - 1;
-  // Curvilinear grids have no "pole node" (the outermost ring is not a latitude circle),
-  // so points outside the grid can only take the full-ring average.
-  *ring_w = 1.0;
-}
+
+ private:
+  static constexpr int kNLonBins = 72;
+  static constexpr int kNLatBins = 36;
+  struct CellCap {
+    std::array<double, 3> center;
+    double cos_radius;
+  };
+  static int LatBin(double lat) {
+    return std::clamp(static_cast<int>(std::floor((lat + 90.0) / 5.0)), 0,
+                      kNLatBins - 1);
+  }
+  static int LonBin(double lon) {
+    double l = std::fmod(lon + 180.0, 360.0);
+    if (l < 0.0) l += 360.0;
+    return std::clamp(static_cast<int>(std::floor(l / 5.0)), 0, kNLonBins - 1);
+  }
+
+  int nlon_ = 0;
+  int nlat_ = 0;
+  double south_lat_ = 0.0;
+  double north_lat_ = 0.0;
+  std::vector<std::array<double, 3>> src_u_;
+  std::vector<CellCap> cells_;
+  std::vector<std::vector<int>> buckets_;
+};
 
 }  // namespace
 
@@ -300,10 +443,14 @@ RegridMap BuildBilinearMap(int src_nlon, int src_nlat,
   const bool regular = IsRegular(src_nlon, src_nlat, src_lon_deg, src_lat_deg);
   std::vector<double> lon_1d;
   std::vector<double> lat_1d;
+  std::unique_ptr<CurvilinearLocator> curvi;
   if (regular) {
     lon_1d.assign(src_lon_deg.begin(), src_lon_deg.begin() + src_nlon);
     lat_1d.resize(src_nlat);
     for (int j = 0; j < src_nlat; ++j) lat_1d[j] = src_lat_deg[j * src_nlon];
+  } else {
+    curvi = std::make_unique<CurvilinearLocator>(src_nlon, src_nlat,
+                                                 src_lon_deg, src_lat_deg);
   }
   for (int d = 0; d < map.n_dst; ++d) {
     int i0 = 0;
@@ -316,16 +463,10 @@ RegridMap BuildBilinearMap(int src_nlon, int src_nlat,
       LocateRegular(lon_1d, lat_1d, dst_lon_deg[d], dst_lat_deg[d], &i0, &j0,
                     &fx, &fy, &pole, &ring_w);
     } else {
-      LocateCurvilinear(src_nlon, src_nlat, src_lon_deg, src_lat_deg,
-                        dst_lon_deg[d], dst_lat_deg[d], &i0, &j0, &fx, &fy,
-                        &pole, &ring_w);
+      curvi->Locate(dst_lon_deg[d], dst_lat_deg[d], &i0, &j0, &fx, &fy, &pole,
+                    &ring_w);
     }
-    // Surface parameters occasionally fall slightly outside [0,1] (when the destination
-    // actually lies inside the surface spanned by an adjacent cell's four corners). Fold
-    // back into this cell: otherwise the assumption "support = (i0..i0+1)x(j0..j0+1)"
-    // fails and inverting weights from ESMF falls back to analytical at those points
-    // (all model-output diffs in doc 20 sec 6.97 came from them).
-    if (pole < 0) {
+    if (regular && pole < 0) {
       while (fy >= 1.0 && j0 + 1 < src_nlat) {
         fy -= 1.0;
         ++j0;
@@ -353,136 +494,10 @@ RegridMap BuildBilinearMap(int src_nlon, int src_nlat,
   return map;
 }
 
-namespace {
-
-// Assuming ESMF's support at this destination point is the 4 corners of logical cell
-// (iL,jL), solve 4 weights from 5 moments and self-check.
-// The 4 first-order moments solve in closed form: mi = w10+w11, mj = w01+w11, and mij
-// expands to jL*w10 + iL*w01 + (iL+jL+1)*w11, giving w11 = mij - jL*mi - iL*mj.
-// The two second-order moments serve only as validation (4 moments for 4 unknowns always
-// have a solution; an extra independent moment detects wrong support). `enc_b` selects
-// the column-index encoding.
-bool SolveEsmfWeights(const WeightMoments& mom, int d, bool enc_b, double iL,
-                      double jL, std::array<double, 4>* out) {
-  const double m0 = mom.one[d];
-  const double mc = enc_b ? mom.col_b[d] : mom.col_a[d];
-  const double mx = enc_b ? mom.cross_b[d] : mom.cross_a[d];
-  const double mq = enc_b ? mom.colsq_b[d] : mom.colsq_a[d];
-  const double mi = mc - iL * m0;
-  const double mj = mom.row[d] - jL * m0;
-  const double mij = mx - iL * jL * m0;
-  const double w11 = mij - jL * mi - iL * mj;
-  const double w10 = mi - w11;
-  const double w01 = mj - w11;
-  const double w00 = m0 - mi - mj + w11;
-  const double pred_r2 =
-      (w00 + w10) * jL * jL + (w01 + w11) * (jL + 1.0) * (jL + 1.0);
-  const double pred_c2 =
-      (w00 + w01) * iL * iL + (w10 + w11) * (iL + 1.0) * (iL + 1.0);
-  if (std::fabs(mom.rowsq[d] - pred_r2) > 1e-6 ||
-      std::fabs(mq - pred_c2) > 1e-6) {
-    return false;
-  }
-  // ESMF permits small negative weights (it extrapolates when the cell corners do not
-  // strictly enclose the destination point), so allow +/-5% instead of [0,1]; anything
-  // beyond that truly failed to locate.
-  constexpr double kLo = -0.05, kHi = 1.05;
-  if (!(std::fabs(m0 - 1.0) < 1e-9 && w00 > kLo && w00 < kHi && w10 > kLo &&
-        w10 < kHi && w11 > kLo && w11 < kHi && w01 > kLo && w01 < kHi)) {
-    return false;
-  }
-  *out = {w00, w10, w11, w01};
-  return true;
-}
-
-}  // namespace
-
-int AttachEsmfWeights(RegridMap* map, const WeightMoments& mom) {
-  const int n = map->n_dst;
-  const int nlon = map->src_nlon;
-  map->esmf_w.assign(n, {std::nan(""), 0.0, 0.0, 0.0});
-  int ok = 0;
-  for (int d = 0; d < n; ++d) {
-    if (map->pole_row[d] >= 0) continue;
-    const int i0 = map->i0[d];
-    const int j0 = map->j0[d];
-    if (j0 + 1 >= map->src_nlat) continue;  // northernmost edge cell has no next row
-    // On the seam cell, the east neighbor is column 0, whose index is discontinuous under
-    // encoding a, so switch to encoding b.
-    const bool seam = (i0 == nlon - 1);
-    std::array<double, 4> w{};
-    if (!SolveEsmfWeights(mom, d, seam,
-                          seam ? double((i0 + 1) % nlon) : double(i0),
-                          double(j0), &w)) {
-      continue;
-    }
-    map->esmf_w[d] = w;
-    ++ok;
-  }
-  return ok;
-}
-
-int DeriveEsmfSupport(RegridMap* map, const WeightMoments& mom) {
-  const int n = map->n_dst;
-  const int nlon = map->src_nlon;
-  const int nlat = map->src_nlat;
-  map->esmf_w.assign(n, {std::nan(""), 0.0, 0.0, 0.0});
-  map->i0.assign(n, 0);
-  map->j0.assign(n, 0);
-  map->fx.assign(n, 0.0);
-  map->fy.assign(n, 0.0);
-  map->pole_row.assign(n, -1);
-  map->ring_w.assign(n, 0.0);
-  int bad = 0;
-  for (int d = 0; d < n; ++d) {
-    const double m0 = mom.one[d];
-    if (!(m0 > 0.0)) {
-      ++bad;
-      continue;
-    }
-    std::array<double, 4> w{};
-    bool found = false;
-    // Quotients of first-order moments give i0+fx, j0+fy: floor gives the candidate cell,
-    // and +/-1 retries cover slight fx/fy overshoot. Try both column encodings: the seam
-    // cell is contiguous only under encoding b.
-    const int jr = static_cast<int>(std::floor(mom.row[d] / m0));
-    for (int enc = 0; enc < 2 && !found; ++enc) {
-      const bool enc_b = (enc == 1);
-      const int ir = static_cast<int>(
-          std::floor((enc_b ? mom.col_b[d] : mom.col_a[d]) / m0));
-      for (int dj = (jr == 0 ? 0 : -1); dj <= 1 && !found; ++dj) {
-        const int jL = jr + dj;
-        if (jL < 0 || jL + 1 >= nlat) continue;
-        for (int di = (ir == 0 ? 0 : -1); di <= 1 && !found; ++di) {
-          const int iL = ir + di;
-          if (iL < 0 || iL >= nlon) continue;
-          if (!enc_b && iL + 1 >= nlon) continue;  // seam cell is discontinuous in encoding a
-          if (!SolveEsmfWeights(mom, d, enc_b, double(iL), double(jL), &w)) {
-            continue;
-          }
-          // Map logical column index back to source grid column index: in encoding a, L is
-          // column L; in encoding b, L = (c+1) mod nlon.
-          map->i0[d] = enc_b ? (iL - 1 + nlon) % nlon : iL;
-          map->j0[d] = jL;
-          found = true;
-        }
-      }
-    }
-    if (!found) {
-      ++bad;
-      continue;
-    }
-    map->esmf_w[d] = w;
-    map->fx[d] = w[1] + w[2];  // diagnostic only: apply uses esmf_w
-    map->fy[d] = w[3] + w[2];
-  }
-  return bad;
-}
-
-// Apply nlev_out levels at one destination point: prefer the four weights inverted from
-// ESMF routes, and blend in the zonal ring mean for the polar-ring points. `src_stride`
-// is the column stride of src (may exceed map.src_nlon to read directly from the array with
-// periodic columns), and `k_first` is the first source level to use.
+// Apply nlev_out levels at one destination point and blend in the zonal ring mean
+// for polar-ring points. `src_stride` is the column stride of src (may exceed
+// map.src_nlon to read directly from the array with periodic columns), and
+// `k_first` is the first source level to use.
 static void ApplyPoint(const RegridMap& map, int d, int src_stride,
                        int src_nlev, int k_first, int nlev_out,
                        const double* src, double* dst) {
@@ -496,20 +511,14 @@ static void ApplyPoint(const RegridMap& map, int d, int src_stride,
   const int i1 = (i0 + 1) % nlon;
   const int j0 = map.j0[d];
   const int j1 = std::min(j0 + 1, nlat - 1);
-  const double fx = std::clamp(map.fx[d], 0.0, 1.0);
-  const double fy = std::clamp(map.fy[d], 0.0, 1.0);
-  double w00, w10, w11, w01;
-  if (pole < 0 && !map.esmf_w.empty() && std::isfinite(map.esmf_w[d][0])) {
-    w00 = map.esmf_w[d][0];
-    w10 = map.esmf_w[d][1];
-    w11 = map.esmf_w[d][2];
-    w01 = map.esmf_w[d][3];
-  } else {
-    w00 = (1.0 - fx) * (1.0 - fy);
-    w10 = fx * (1.0 - fy);
-    w11 = fx * fy;
-    w01 = (1.0 - fx) * fy;
-  }
+  const double lo_f = (pole < 0) ? -0.05 : 0.0;
+  const double hi_f = (pole < 0) ? 1.05 : 1.0;
+  const double fx = std::clamp(map.fx[d], lo_f, hi_f);
+  const double fy = std::clamp(map.fy[d], lo_f, hi_f);
+  const double w00 = (1.0 - fx) * (1.0 - fy);
+  const double w10 = fx * (1.0 - fy);
+  const double w11 = fx * fy;
+  const double w01 = (1.0 - fx) * fy;
   const std::size_t base = static_cast<std::size_t>(k_first);
   const std::size_t b00 =
       j0 * colstep + static_cast<std::size_t>(i0) * src_nlev + base;
@@ -647,20 +656,14 @@ void ApplyRegridRectBatch(const RegridMap& map, int src_stride, int src_nlev,
       const int i1 = (i0 + 1) % nlon;
       const int j0 = map.j0[d];
       const int j1 = std::min(j0 + 1, nlat - 1);
-      const double fx = std::clamp(map.fx[d], 0.0, 1.0);
-      const double fy = std::clamp(map.fy[d], 0.0, 1.0);
-      double w00, w10, w11, w01;
-      if (pole < 0 && !map.esmf_w.empty() && std::isfinite(map.esmf_w[d][0])) {
-        w00 = map.esmf_w[d][0];
-        w10 = map.esmf_w[d][1];
-        w11 = map.esmf_w[d][2];
-        w01 = map.esmf_w[d][3];
-      } else {
-        w00 = (1.0 - fx) * (1.0 - fy);
-        w10 = fx * (1.0 - fy);
-        w11 = fx * fy;
-        w01 = (1.0 - fx) * fy;
-      }
+      const double lo_f = (pole < 0) ? -0.05 : 0.0;
+      const double hi_f = (pole < 0) ? 1.05 : 1.0;
+      const double fx = std::clamp(map.fx[d], lo_f, hi_f);
+      const double fy = std::clamp(map.fy[d], lo_f, hi_f);
+      const double w00 = (1.0 - fx) * (1.0 - fy);
+      const double w10 = fx * (1.0 - fy);
+      const double w11 = fx * fy;
+      const double w01 = (1.0 - fx) * fy;
       const std::size_t b00 =
           j0 * colstep + static_cast<std::size_t>(i0) * src_nlev + base;
       const std::size_t b10 =
@@ -712,6 +715,189 @@ void ApplyRegridRectBatch(const RegridMap& map, int src_stride, int src_nlev,
       }
     }
   }
+}
+
+std::expected<std::shared_ptr<DynamoRoutes>, std::string> OpenDynamoRoutes(
+    const int nlon, const int nlat, const int nmlev, const int nmlon,
+    const int nmlat, const int out_nlon, const int out_nlat,
+    const std::span<const double> geo_lon_deg,
+    const std::span<const double> geo_lat_deg,
+    const std::span<const double> mag_lon_deg,
+    const std::span<const double> mag_lat_deg,
+    const std::span<const double> dest_lon_deg,
+    const std::span<const double> dest_lat_deg) {
+  const int nmlonp1 = nmlon + 1;
+  const std::size_t nmag =
+      static_cast<std::size_t>(nmlonp1) * static_cast<std::size_t>(nmlat);
+  const std::size_t nout =
+      static_cast<std::size_t>(out_nlon) * static_cast<std::size_t>(out_nlat);
+  if (nlon < 2 || nlat < 2 || nmlev < 1 || nmlon < 2 || nmlat < 2 ||
+      out_nlon < 2 || out_nlat < 2 ||
+      geo_lon_deg.size() != static_cast<std::size_t>(nlon) ||
+      geo_lat_deg.size() != static_cast<std::size_t>(nlat) ||
+      mag_lon_deg.size() != nmag || mag_lat_deg.size() != nmag ||
+      dest_lon_deg.size() != nout || dest_lat_deg.size() != nout) {
+    return std::unexpected("OpenDynamoRoutes: 网格尺寸不符");
+  }
+  auto routes = std::make_shared<DynamoRoutes>();
+  routes->nlon = nlon;
+  routes->nlat = nlat;
+  routes->nmlev = nmlev;
+  routes->nmlon = nmlon;
+  routes->nmlat = nmlat;
+  routes->nmlonp1 = nmlonp1;
+  routes->out_nlon = out_nlon;
+  routes->out_nlat = out_nlat;
+
+  std::vector<double> geo2d_lon(static_cast<std::size_t>(nlon) * nlat);
+  std::vector<double> geo2d_lat(geo2d_lon.size());
+  for (int j = 0; j < nlat; ++j) {
+    for (int i = 0; i < nlon; ++i) {
+      geo2d_lon[static_cast<std::size_t>(j) * nlon + i] = geo_lon_deg[i];
+      geo2d_lat[static_cast<std::size_t>(j) * nlon + i] = geo_lat_deg[j];
+    }
+  }
+  routes->geo2mag = BuildBilinearMap(nlon, nlat, geo2d_lon, geo2d_lat,
+                                     mag_lon_deg, mag_lat_deg);
+  routes->geo2mag.dst_nlon = nmlonp1;
+
+  std::vector<double> mag_src_lon(static_cast<std::size_t>(nmlon) * nmlat);
+  std::vector<double> mag_src_lat(mag_src_lon.size());
+  for (int j = 0; j < nmlat; ++j) {
+    for (int i = 0; i < nmlon; ++i) {
+      const std::size_t from = static_cast<std::size_t>(j) * nmlonp1 + i;
+      const std::size_t to = static_cast<std::size_t>(j) * nmlon + i;
+      mag_src_lon[to] = mag_lon_deg[from];
+      mag_src_lat[to] = mag_lat_deg[from];
+    }
+  }
+  routes->mag2geo = BuildBilinearMap(nmlon, nmlat, mag_src_lon, mag_src_lat,
+                                     dest_lon_deg, dest_lat_deg);
+  routes->mag2geo.dst_nlon = out_nlon;
+  return routes;
+}
+
+const RegridMap* OwnGeoToMag(const DynamoRoutes& routes) {
+  return &routes.geo2mag;
+}
+
+void GeoToMag(const DynamoRoutes& routes, const int nlev,
+              const std::span<const double> src, const std::span<double> dst) {
+  const std::size_t nsrc =
+      static_cast<std::size_t>(routes.nlon) * routes.nlat * nlev;
+  const std::size_t ndst =
+      static_cast<std::size_t>(routes.nmlonp1) * routes.nmlat * nlev;
+  if (nlev != routes.nmlev || src.size() != nsrc || dst.size() != ndst) return;
+  ApplyRegrid(routes.geo2mag, nlev, src, dst);
+}
+
+void GeoToMag2d(const DynamoRoutes& routes, const std::span<const double> src,
+                const std::span<double> dst) {
+  const std::size_t nsrc = static_cast<std::size_t>(routes.nlon) * routes.nlat;
+  const std::size_t ndst =
+      static_cast<std::size_t>(routes.nmlonp1) * routes.nmlat;
+  if (src.size() != nsrc || dst.size() != ndst) return;
+  ApplyRegrid(routes.geo2mag, 1, src, dst);
+}
+
+void MagToGeo(const DynamoRoutes& routes, const int nlev,
+              const std::span<const double> src, const std::span<double> dst) {
+  const std::size_t nsrc =
+      static_cast<std::size_t>(routes.nmlon) * routes.nmlat * nlev;
+  const std::size_t ndst =
+      static_cast<std::size_t>(routes.out_nlon) * routes.out_nlat * nlev;
+  if (nlev != routes.nmlev || src.size() != nsrc || dst.size() != ndst) return;
+  ApplyRegrid(routes.mag2geo, nlev, src, dst);
+}
+
+void MagToGeoRectFromPadded(const DynamoRoutes& routes, const int i0,
+                            const int i1, const int j0, const int j1,
+                            const int k_first, const int nlev_out,
+                            const std::span<const double> padded_src,
+                            const std::span<double> dst) {
+  const int ni = i1 - i0 + 1;
+  const int nj = j1 - j0 + 1;
+  const std::size_t npad =
+      static_cast<std::size_t>(routes.nmlonp1) * routes.nmlat * routes.nmlev;
+  if (ni <= 0 || nj <= 0 || nlev_out <= 0 || k_first < 0 ||
+      k_first + nlev_out > routes.nmlev || padded_src.size() != npad ||
+      dst.size() != static_cast<std::size_t>(ni) * nj * nlev_out) {
+    return;
+  }
+  ApplyRegridRect(routes.mag2geo, routes.nmlonp1, routes.nmlev, k_first,
+                  nlev_out, i0, i1, j0, j1, padded_src, dst);
+}
+
+void MagToGeoRectBatchFromPadded(const DynamoRoutes& routes, const int i0,
+                                 const int i1, const int j0, const int j1,
+                                 const int k_first, const int nlev_out,
+                                 const int nfields, const double* const* srcs,
+                                 double* const* dsts) {
+  const int ni = i1 - i0 + 1;
+  const int nj = j1 - j0 + 1;
+  if (ni <= 0 || nj <= 0 || nlev_out <= 0 || k_first < 0 ||
+      k_first + nlev_out > routes.nmlev || nfields <= 0) {
+    return;
+  }
+  ApplyRegridRectBatch(routes.mag2geo, routes.nmlonp1, routes.nmlev, k_first,
+                       nlev_out, i0, i1, j0, j1, nfields, srcs, dsts);
+}
+
+void MagToGeo2dBatchFromMag(const DynamoRoutes& routes, const int i0,
+                            const int i1, const int j0, const int j1,
+                            const int nfields, const double* const* srcs,
+                            double* const* dsts) {
+  const int ni = i1 - i0 + 1;
+  const int nj = j1 - j0 + 1;
+  if (ni <= 0 || nj <= 0 || routes.nmlev < 1 || nfields <= 0) return;
+  ApplyRegridRectBatch(routes.mag2geo, routes.nmlonp1, 1, 0, 1, i0, i1, j0, j1,
+                       nfields, srcs, dsts);
+}
+
+void MagToGeoRect(const DynamoRoutes& routes, const int i0, const int i1,
+                  const int j0, const int j1, const int nlev,
+                  const std::span<const double> src,
+                  const std::span<double> dst) {
+  const int ni = i1 - i0 + 1;
+  const int nj = j1 - j0 + 1;
+  const std::size_t nsrc =
+      static_cast<std::size_t>(routes.nmlon) * routes.nmlat * nlev;
+  const std::size_t ndst = static_cast<std::size_t>(ni) * nj * nlev;
+  if (ni <= 0 || nj <= 0 || nlev != routes.nmlev || src.size() != nsrc ||
+      dst.size() != ndst) {
+    return;
+  }
+  ApplyRegridRect(routes.mag2geo, routes.nmlon, nlev, 0, nlev, i0, i1, j0, j1,
+                  src, dst);
+}
+
+std::optional<std::pair<int, int>> MagToGeoRectSourceRows(
+    const DynamoRoutes& routes, const int i0, const int i1, const int j0,
+    const int j1) {
+  if (i0 < 1 || j0 < 1 || i1 > routes.out_nlon || j1 > routes.out_nlat) {
+    return std::nullopt;
+  }
+  const RegridMap& own = routes.mag2geo;
+  int lo = routes.nmlat;
+  int hi = -1;
+  for (int j = j0; j <= j1; ++j) {
+    const int row_base = (j - 1) * routes.out_nlon;
+    for (int i = i0; i <= i1; ++i) {
+      const std::size_t d = static_cast<std::size_t>(row_base + (i - 1));
+      const int js = own.j0[d];
+      lo = std::min(lo, js);
+      hi = std::max(hi, std::min(js + 1, routes.nmlat - 1));
+      const int pole = own.pole_row[d];
+      if (pole >= 0) {
+        lo = std::min(lo, pole);
+        hi = std::max(hi, pole);
+      }
+    }
+  }
+  if (hi < lo) return std::nullopt;
+  lo = std::max(lo - 2, 0);
+  hi = std::min(hi + 2, routes.nmlat - 1);
+  return std::make_pair(lo + 1, hi + 1);
 }
 
 }  // namespace tiegcm
