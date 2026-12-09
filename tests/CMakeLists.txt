@@ -236,7 +236,7 @@ tiegcm_add_gtest(tiegcm_test_dynamo_coupling test_dynamo_coupling.cc
   MAIN mpi_main.cc MPI_NP 16
   LIBS MPI::MPI_CXX tiegcm::electrodynamics)
 tiegcm_add_gtest(tiegcm_test_forcing test_forcing.cc test_data.cc
-  LIBS tiegcm::forcing tiegcm::core tiegcm::fortran_tide_unit)
+  LIBS tiegcm::forcing tiegcm::core)
 tiegcm_add_gtest(tiegcm_test_amie test_amie.cc
   LIBS tiegcm::forcing)
 tiegcm_add_gtest(tiegcm_test_mage_import test_mage_import.cc

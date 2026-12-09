@@ -176,26 +176,6 @@ target_compile_options(tiegcm_fortran_fft PRIVATE
   -ffixed-line-length-none -ffree-line-length-none
 )
 
-# geopack and dates are original files in tiegcm/src compiled only under GAMERA;
-# left untouched here with -DGAMERA added. oneway's geo-to-SM rotation and MJD
-# conversion use these two rather than duplicating the IGRF tables in C++.
-add_library(tiegcm_fortran_geopack STATIC
-  "${CMAKE_SOURCE_DIR}/../tiegcm/src/geopack.F"
-  "${CMAKE_SOURCE_DIR}/../tiegcm/src/dates.F"
-  geopack_bind.F90
-)
-add_library(tiegcm::fortran_geopack ALIAS tiegcm_fortran_geopack)
-set_target_properties(tiegcm_fortran_geopack PROPERTIES
-  Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/mod"
-  POSITION_INDEPENDENT_CODE ON
-)
-target_include_directories(tiegcm_fortran_geopack PUBLIC
-  "${CMAKE_CURRENT_BINARY_DIR}/mod")
-target_compile_options(tiegcm_fortran_geopack PRIVATE
-  -O2 -fdefault-real-8 -fdefault-double-8 -DGAMERA
-  -ffixed-line-length-none -ffree-line-length-none
-)
-
 # Bindings for apex unit differential tests: explicit-state entry points for
 # feldg/dipapx/convrt/gd2cart/itrace/fndapx/intrp/adpl/gradxyzv/grapxyzv/
 # gradlpv/basevec/gm2gc/q2g. Linked only into tests, never in production
@@ -215,19 +195,3 @@ target_compile_options(tiegcm_fortran_apex_unit PRIVATE
   -ffixed-line-length-none -ffree-line-length-none
 )
 
-# Bindings for tide/Hough unit differential tests: alfk/lfpt link the original
-# tiegcm/src/sphpac.F (no module dependencies, compiles directly). bndry runs a
-# full-chain single-step reference check. Linked into tests only.
-add_library(tiegcm_fortran_tide_unit STATIC
-  "${CMAKE_SOURCE_DIR}/../tiegcm/src/sphpac.F"
-  tide_unit_bind.F90
-)
-add_library(tiegcm::fortran_tide_unit ALIAS tiegcm_fortran_tide_unit)
-set_target_properties(tiegcm_fortran_tide_unit PROPERTIES
-  Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/mod"
-  POSITION_INDEPENDENT_CODE ON
-)
-target_compile_options(tiegcm_fortran_tide_unit PRIVATE
-  -O2 -fdefault-real-8 -fdefault-double-8
-  -ffixed-line-length-none -ffree-line-length-none
-)

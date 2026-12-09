@@ -33,7 +33,7 @@
 
 * `src/`（`cloc` 统计约 4.11 万行 C++23/头文件，对应原版 `tiegcm/src` 约 4.47 万行 Fortran 代码）：包含主驱动、动力学、中性/离子化学输运、电动力学（Apex、IGRF-14、Heelis、Weimer、AMIE 及分布式 Schur 补 / GMRES 电位求解器）、外强迫、耦合、MPI 共享内存晕区交换与并行 NetCDF I/O。
 * `fortran/`：
-  * **生产二进制仍链接的薄包装**：`geopack_bind.F90`（`tiegcm_forcing`）与 `esmf_single.F90`（`tiegcm_coupling` 单 PET ESMF 初始化）；
+  * **生产二进制仍链接的薄包装**：`esmf_single.F90`（`tiegcm_coupling` 单 PET ESMF 初始化）；
   * **仅测试参考库**：`apex.F90`、`wei05sc_ref.F90`、`stencils_ref.F90`、`integrals_ref.F90`、`fft9.F` 等仅由 `tests/` 里的对拍单测链接。
 * `data/igrf/igrf14coeffs.txt`：官方 IAGA IGRF-14 地磁球谐系数表。
 * `tests/`（约 2.17 万行 C++/头文件）：GoogleTest 单元测试、`np=16` 并行一致性测试与可选的 Fortran 参考对拍测试。

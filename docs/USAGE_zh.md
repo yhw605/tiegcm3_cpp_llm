@@ -11,7 +11,7 @@
 ### 工具链与依赖库
 
 * C++23 编译器（已在 conda 环境 `cpp23` 的 GCC 下验证）
-* Fortran 编译器（`gfortran`，用于生产链接的 `fortran/geopack_bind.F90`、`fortran/esmf_single.F90` 及测试对拍参考库）
+* Fortran 编译器（`gfortran`，用于生产链接的 `fortran/esmf_single.F90` 及测试对拍参考库）
 * CMake >= 3.30、Ninja
 * OpenMPI（需支持 MPI-IO）、并行 NetCDF-C
 * ESMF（`esmf.mod` 与 `libesmf_fullylinked`）

@@ -52,8 +52,8 @@ the **NCAR TIE-GCM Open Source Academic Research License Agreement** in
   GMRES potential solver), forcing, coupling, MPI shared-memory halo exchange,
   and NetCDF I/O.
 - `fortran/`:
-  - **Still linked by `tiegcm_cpp`**: `geopack_bind.F90` (`tiegcm_forcing`) and
-    `esmf_single.F90` (single-PET ESMF initializer in `tiegcm_coupling`).
+  - **Still linked by `tiegcm_cpp`**: `esmf_single.F90` (single-PET ESMF
+    initializer in `tiegcm_coupling`).
   - **Test-only reference kernels**: `apex.F90`, `wei05sc_ref.F90`,
     `stencils_ref.F90`, `integrals_ref.F90`, `fft9.F`, etc., linked only by
     differential unit tests in `tests/`.

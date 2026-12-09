@@ -26,8 +26,7 @@ Academic Research License Agreement contained in the file `LICENSE`
    added shared-memory MPI halo windows (`MPI_Win_allocate_shared`), and added
    AVX2-vectorized math kernels.
 3. **Retained Fortran Glue & Test References (`fortran/`)**:
-   - Production binary still links two thin Fortran wrappers:
-     `fortran/geopack_bind.F90` (`tiegcm_forcing`) and
+   - Production binary still links one thin Fortran wrapper:
      `fortran/esmf_single.F90` (`tiegcm_coupling`).
    - Remaining files in `fortran/` (`apex.F90`, `wei05sc_ref.F90`,
      `stencils_ref.F90`, `integrals_ref.F90`, `fft9.F`, etc.) are retained

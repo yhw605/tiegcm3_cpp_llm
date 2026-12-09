@@ -11,7 +11,7 @@ This guide covers building, running, testing, and configuring `tiegcm_cpp` from 
 ### Required Toolchain & Libraries
 
 - C++23 compiler (tested with GCC in conda environment `cpp23`)
-- Fortran compiler (`gfortran`, used by `fortran/geopack_bind.F90`, `fortran/esmf_single.F90`, and test-only reference targets)
+- Fortran compiler (`gfortran`, used by `fortran/esmf_single.F90` and test-only reference targets)
 - CMake >= 3.30, Ninja
 - OpenMPI (or MPI with MPI-IO support), NetCDF-C (parallel MPI-IO)
 - ESMF (`esmf.mod` and `libesmf_fullylinked`)
