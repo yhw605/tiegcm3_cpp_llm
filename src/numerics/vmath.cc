@@ -4,6 +4,15 @@
 
 #include <cmath>
 
+// Capture whether the translation unit was compiled without -mavx2 BEFORE
+// `#pragma GCC target("avx2")`, since that pragma defines __AVX2__ in GCC and
+// would otherwise skip the out-of-line definitions that vmath.h declared.
+#ifndef __AVX2__
+#define TIEGCM_NEED_VMATH4_OUT_OF_LINE 1
+#else
+#define TIEGCM_NEED_VMATH4_OUT_OF_LINE 0
+#endif
+
 // libmvec added vectorized acos, atan, and log10 in GLIBC 2.35; exp, log, and
 // cos have been present since GLIBC 2.22. Fall back to scalar <cmath> on
 // older sysroots/hosts so binaries remain linkable and runnable on GLIBC < 2.35.
@@ -32,7 +41,7 @@ namespace tiegcm {
 
 #pragma GCC push_options
 #pragma GCC target("avx2")
-#ifndef __AVX2__
+#if TIEGCM_NEED_VMATH4_OUT_OF_LINE
 void ExpNeg4(const double x[4], double y[4]) {
   const __m256d vx = _mm256_loadu_pd(x);
   const __m256d mask = _mm256_cmp_pd(vx, _mm256_set1_pd(690.0), _CMP_LT_OQ);
