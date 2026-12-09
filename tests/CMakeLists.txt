@@ -65,7 +65,16 @@ function(tiegcm_add_gtest name)
   if(ARG_LABELS)
     list(APPEND tiegcm_test_properties LABELS "${ARG_LABELS}")
   endif()
+  # CMake's Ninja generator escapes spaces but not parentheses in POST_BUILD
+  # gtest_discover_tests commands, breaking `/bin/sh` when the build directory
+  # contains `(...)` (e.g. VS Code CMake Tools' `Conda (cpp23)-Debug`).
+  if(CMAKE_BINARY_DIR MATCHES "[()]")
+    set(_tiegcm_discovery_mode DISCOVERY_MODE PRE_TEST)
+  else()
+    set(_tiegcm_discovery_mode)
+  endif()
   gtest_discover_tests(${name}
+    ${_tiegcm_discovery_mode}
     WORKING_DIRECTORY "${_tiegcm_test_workdir}"
     PROPERTIES ${tiegcm_test_properties})
   if(ARG_MPI_NP)
