@@ -105,7 +105,7 @@ double* PthreedSharedBuf(std::size_t slot_doubles, int size, int rank,
   }
   st.toggle ^= 1;
   *out_win = st.win;
-  return st.base + static_cast<std::size_t>(st.toggle) * slot_doubles;
+  return st.base + static_cast<std::size_t>(st.toggle) * (st.cap_doubles / 2);
 }
 
 std::expected<void, std::string> PthreedBeginInto(const PthreedInput& in,

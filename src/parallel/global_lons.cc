@@ -105,7 +105,7 @@ double* RowSharedBuf(MPI_Comm row_comm, std::size_t slot_doubles,
   if (advance_slot) {
     st.toggle ^= 1;
   }
-  return st.base + static_cast<std::size_t>(st.toggle) * slot_doubles;
+  return st.base + static_cast<std::size_t>(st.toggle) * (st.cap_doubles / 2);
 }
 
 void RowSharedSync(MPI_Comm row_comm) {

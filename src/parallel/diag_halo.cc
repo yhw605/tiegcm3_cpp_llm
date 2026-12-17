@@ -95,7 +95,7 @@ double* PoleRowSharedBuf(MPI_Comm row_comm, std::size_t slot_doubles,
   }
   st.toggle ^= 1;
   *out_win = st.win;
-  return st.base + static_cast<std::size_t>(st.toggle) * slot_doubles;
+  return st.base + static_cast<std::size_t>(st.toggle) * (st.cap_doubles / 2);
 }
 
 struct DiagHaloSharedState {
